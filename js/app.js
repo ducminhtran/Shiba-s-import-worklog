@@ -159,11 +159,13 @@
       '<section class="swi-card" data-el="step2">' +
       '  <h2>2. Chọn file Excel</h2>' +
       '  <div class="swi-actions"><button type="button" class="swi-btn" data-act="template">⬇ Tải file mẫu</button></div>' +
-      '  <div class="swi-form swi-form-1">' +
-      '    <label>Trạng thái chuyển sang ngay sau khi tạo issue mới' +
+      '  <div class="swi-form">' +
+      '    <label>① Trạng thái để log work (ngay sau khi tạo issue mới)' +
       '      <input type="text" data-el="newStatus" placeholder="In Progress"></label>' +
+      '    <label>② Trạng thái sau khi log xong toàn bộ worklog của issue mới' +
+      '      <input type="text" data-el="finalStatus" placeholder="Closed"></label>' +
       '  </div>' +
-      '  <div class="swi-sub">Issue mới tạo ở trạng thái Open không nhận worklog, nên web sẽ chuyển issue sang trạng thái này trước khi log. Để trống thì giữ nguyên trạng thái.</div>' +
+      '  <div class="swi-sub">Issue mới tạo ở trạng thái Open không nhận worklog. Vì vậy web chuyển issue sang trạng thái ① rồi log work. Khi mọi dòng của issue đã log xong, web chuyển issue sang trạng thái ②. Để trống ô nào thì bỏ qua bước đó.</div>' +
       '  <label class="swi-drop" data-el="drop">' +
       '    <input type="file" accept=".xlsx,.xls,.xlsm,.csv" data-el="file">' +
       '    <span>Kéo thả file Excel vào đây hoặc <u>bấm để chọn file</u></span>' +
@@ -228,16 +230,16 @@
       node.innerHTML = html || '';
     }
 
-    var STATUS_KEY = 'swi.newStatus';
-    try {
-      var savedStatus = window.localStorage.getItem(STATUS_KEY);
-      el.newStatus.value = savedStatus == null ? 'In Progress' : savedStatus;
-    } catch (e) {
-      el.newStatus.value = 'In Progress';
+    function rememberInput(input, key, fallback) {
+      var saved = null;
+      try { saved = window.localStorage.getItem(key); } catch (e) { saved = null; }
+      input.value = saved == null ? fallback : saved;
+      input.addEventListener('change', function () {
+        try { window.localStorage.setItem(key, input.value.trim()); } catch (e) { /* storage blocked */ }
+      });
     }
-    el.newStatus.addEventListener('change', function () {
-      try { window.localStorage.setItem(STATUS_KEY, el.newStatus.value.trim()); } catch (e) { /* ignore */ }
-    });
+    rememberInput(el.newStatus, 'swi.newStatus', 'In Progress');
+    rememberInput(el.finalStatus, 'swi.finalStatus', 'Closed');
 
     /* ---------- Account / optional API key ---------- */
     var loggedAs = document.querySelector('#loggedas a');
@@ -981,7 +983,9 @@
       var msg = (newGroups.length ? 'Tạo ' + newGroups.length + ' issue mới và log work ' : 'Log work ') +
         todo.length + ' dòng (tổng ' + sumHours(todo) + 'h) lên Redmine?';
       S.newStatus = el.newStatus.value.trim();
-      if (newGroups.length && S.newStatus) msg += '\nIssue mới sẽ được chuyển sang trạng thái "' + S.newStatus + '" trước khi log work.';
+      S.finalStatus = el.finalStatus.value.trim();
+      if (newGroups.length && S.newStatus) msg += '\nIssue mới sẽ được chuyển sang "' + S.newStatus + '" trước khi log work.';
+      if (newGroups.length && S.finalStatus) msg += '\nLog xong toàn bộ, issue mới sẽ được chuyển sang "' + S.finalStatus + '".';
       if (!window.confirm(msg)) return;
 
       S.running = true;
@@ -1017,13 +1021,32 @@
             renderSummary();
           });
       }).then(function () {
+        // Final status (e.g. Closed) for new issues whose worklogs are ALL done.
+        if (!S.finalStatus || S.stop) return null;
+        var groups = S.groups.filter(function (g) { return g.issueId && !g.closedOk; });
+        return seq(groups, function (g) {
+          var allDone = g.rows.every(function (x) { return x.status === 'done'; });
+          if (!allDone) {
+            S.notes.push({ type: 'warn', text: 'Issue #' + g.issueId + ' chưa được chuyển sang "' + S.finalStatus + '" vì còn dòng log work chưa thành công. Sửa lỗi rồi bấm Import lại, web sẽ chuyển sau.' });
+            return null;
+          }
+          renderSummary('Đang chuyển issue #' + g.issueId + ' sang "' + S.finalStatus + '"…');
+          return setIssueStatus(g.issueId, S.finalStatus).then(function () {
+            g.closedOk = true;
+          }, function (e) {
+            S.notes.push({ type: 'warn', text: 'Đã log work xong nhưng chưa chuyển được issue #' + g.issueId + ' sang "' + S.finalStatus + '": ' + e.message });
+          });
+        });
+      }).then(function () {
         S.running = false;
         var ok = todo.filter(function (r) { return r.status === 'done'; }).length;
         var fail = todo.filter(function (r) { return r.status === 'failed'; }).length;
         var created = S.groups.filter(function (g) { return g.issueId; }).length;
+        var closed = S.groups.filter(function (g) { return g.closedOk; }).length;
         S.notes.push({
           type: fail ? 'warn' : 'ok',
-          text: 'Hoàn tất: ' + (created ? 'đã tạo ' + created + ' issue mới, ' : '') + ok + ' dòng log work thành công' +
+          text: 'Hoàn tất: ' + (created ? 'đã tạo ' + created + ' issue mới' + (closed ? ' (' + closed + ' issue đã chuyển sang "' + S.finalStatus + '")' : '') + ', ' : '') +
+            ok + ' dòng log work thành công' +
             (fail ? ', ' + fail + ' dòng lỗi (sửa file rồi chọn lại file, hoặc bấm Import để thử lại)' : '') +
             (done < todo.length ? ', ' + (todo.length - done) + ' dòng chưa chạy' : '') + '.'
         });
