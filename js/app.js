@@ -159,6 +159,11 @@
       '<section class="swi-card" data-el="step2">' +
       '  <h2>2. Chọn file Excel</h2>' +
       '  <div class="swi-actions"><button type="button" class="swi-btn" data-act="template">⬇ Tải file mẫu</button></div>' +
+      '  <div class="swi-form swi-form-1">' +
+      '    <label>Trạng thái chuyển sang ngay sau khi tạo issue mới' +
+      '      <input type="text" data-el="newStatus" placeholder="In Progress"></label>' +
+      '  </div>' +
+      '  <div class="swi-sub">Issue mới tạo ở trạng thái Open không nhận worklog, nên web sẽ chuyển issue sang trạng thái này trước khi log. Để trống thì giữ nguyên trạng thái.</div>' +
       '  <label class="swi-drop" data-el="drop">' +
       '    <input type="file" accept=".xlsx,.xls,.xlsm,.csv" data-el="file">' +
       '    <span>Kéo thả file Excel vào đây hoặc <u>bấm để chọn file</u></span>' +
@@ -222,6 +227,17 @@
       node.className = 'swi-msg' + (type ? ' swi-' + type : '');
       node.innerHTML = html || '';
     }
+
+    var STATUS_KEY = 'swi.newStatus';
+    try {
+      var savedStatus = window.localStorage.getItem(STATUS_KEY);
+      el.newStatus.value = savedStatus == null ? 'In Progress' : savedStatus;
+    } catch (e) {
+      el.newStatus.value = 'In Progress';
+    }
+    el.newStatus.addEventListener('change', function () {
+      try { window.localStorage.setItem(STATUS_KEY, el.newStatus.value.trim()); } catch (e) { /* ignore */ }
+    });
 
     /* ---------- Account / optional API key ---------- */
     var loggedAs = document.querySelector('#loggedas a');
@@ -559,6 +575,44 @@
       });
     }
 
+    // Change the status of an issue through its edit form (same as editing the issue in the browser).
+    function setIssueStatus(issueId, statusName) {
+      if (C.isBlank(statusName)) return Promise.resolve();
+      var F = window.SWIForms;
+      return getHtml(S.baseUrl + '/issues/' + issueId).then(function (x) {
+        if (isLoginUrl(x.res.url)) throw sessionExpired();
+        var form = x.res.ok ? F.parseIssueForm(x.text) : null;
+        if (!form) throw new Error('không đọc được form sửa issue #' + issueId + ' (bạn có quyền sửa issue không?)');
+        var f = form.fields['issue[status_id]'];
+        if (!f || !f.options) throw new Error('form sửa issue không có trường Status');
+        var opt = C.matchOption(statusName, f.options);
+        if (!opt) {
+          throw new Error('không có trạng thái "' + statusName + '". Trạng thái được phép: ' +
+            f.options.map(function (o) { return o.name; }).join(', '));
+        }
+        if (String(opt.id) === String(F.defaultValue(form, 'issue[status_id]'))) return null;
+        var body = F.buildBody(form, { 'issue[status_id]': opt.id }, form.token || S.csrf);
+        var url = new URL(form.action || ('/issues/' + issueId), window.location.href).href;
+        return fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'X-CSRF-Token': S.csrf },
+          body: body
+        }).then(function (res) {
+          return res.text().then(function (html) {
+            if (isLoginUrl(res.url)) throw sessionExpired();
+            var err = F.parseErrors(html);
+            if (!res.ok || err) throw new Error(err || ('Lỗi HTTP ' + res.status));
+          });
+        }, function (e) {
+          var err = new Error('Không gọi được Redmine: ' + e.message);
+          err.fatal = true;
+          throw err;
+        });
+      });
+    }
+
     function fetchEntries(userId, from, to) {
       var all = [];
       function page(offset) {
@@ -876,21 +930,37 @@
     function ensureIssue(r) {
       if (!r.isNew) return Promise.resolve();
       var g = r.group;
-      if (g.issueId) { r.issueId = g.issueId; return Promise.resolve(); }
-      if (g.failed) return Promise.reject(new Error('Không tạo được issue: ' + g.error));
-      return createIssue(g).then(function (id) {
-        g.issueId = id;
-        g.rows.forEach(function (x) {
-          x.issueId = id;
-          x.createdIssue = true;
-          x.subject = x.newSubject;
-          if (x !== r) renderRow(x);
+      var step;
+      if (g.issueId) step = Promise.resolve();
+      else if (g.failed) return Promise.reject(new Error('Không tạo được issue: ' + g.error));
+      else {
+        step = createIssue(g).then(function (id) {
+          g.issueId = id;
+          g.statusOk = false;
+          g.rows.forEach(function (x) {
+            x.issueId = id;
+            x.createdIssue = true;
+            x.subject = x.newSubject;
+            if (x !== r) renderRow(x);
+          });
+        }, function (e) {
+          if (e.fatal) throw e;
+          g.failed = true;
+          g.error = e.message;
+          throw new Error('Không tạo được issue: ' + e.message);
         });
-      }, function (e) {
-        if (e.fatal) throw e;
-        g.failed = true;
-        g.error = e.message;
-        throw new Error('Không tạo được issue: ' + e.message);
+      }
+      return step.then(function () {
+        r.issueId = g.issueId;
+        if (g.statusOk) return null;
+        // A new issue starts as "Open", which does not accept worklogs: move it to the chosen status first.
+        return setIssueStatus(g.issueId, S.newStatus).then(function () {
+          g.statusOk = true;
+        }, function (e) {
+          if (e.fatal) throw e;
+          throw new Error('Đã tạo issue #' + g.issueId + ' nhưng chưa chuyển được trạng thái: ' + e.message +
+            '. Hãy sửa ô "Trạng thái chuyển sang…" (hoặc đổi trạng thái issue thủ công) rồi bấm Import để log tiếp');
+        });
       });
     }
 
@@ -910,6 +980,8 @@
       var newGroups = unique(todo.filter(function (r) { return r.isNew && r.group && !r.group.issueId; }).map(function (r) { return r.group.idx; }));
       var msg = (newGroups.length ? 'Tạo ' + newGroups.length + ' issue mới và log work ' : 'Log work ') +
         todo.length + ' dòng (tổng ' + sumHours(todo) + 'h) lên Redmine?';
+      S.newStatus = el.newStatus.value.trim();
+      if (newGroups.length && S.newStatus) msg += '\nIssue mới sẽ được chuyển sang trạng thái "' + S.newStatus + '" trước khi log work.';
       if (!window.confirm(msg)) return;
 
       S.running = true;

@@ -63,6 +63,7 @@ body.swi-page {
 .swi-card h2 { font-size: 16px; margin: 0 0 12px; padding: 0; border: 0; color: var(--swi-text); background: none; }
 .swi-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 @media (max-width: 760px) { .swi-form { grid-template-columns: 1fr; } }
+.swi-form.swi-form-1 { grid-template-columns: minmax(0, 420px); margin-top: 8px; }
 .swi-form label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 13px; }
 .swi-root input[type="text"], .swi-root input[type="password"] {
   width: 100%; padding: 7px 10px; border: 1px solid var(--swi-line); border-radius: 6px;

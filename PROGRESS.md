@@ -34,7 +34,10 @@
 - [x] v2 theo plugin FIS Worklogs: Phase/Type of work đọc riêng cho từng issue, có Period, OT, X-Jobs.
 - [x] Người dùng thử v2: log work vào issue có sẵn chạy được.
 - [x] v3: tạo issue từ Excel (`js/forms.js`), gom nhóm theo Dự án + Subject + Start date.
-- [ ] Người dùng thử v3 với Redmine thật.
+- [x] Người dùng thử v3: tạo issue được, nhưng issue ở trạng thái **Open không nhận worklog**.
+- [x] v3.1: sau khi tạo issue, web đổi Status qua form sửa trên trang `/issues/:id` (`setIssueStatus`, chỉ ghi đè `issue[status_id]`), rồi mới log work. Trạng thái đích nhập trên giao diện, mặc định "In Progress", lưu trong localStorage `swi.newStatus`.
+- [ ] Người dùng thử v3.1. Chưa xác minh tên trạng thái thật của FIS và workflow có bắt điền thêm trường nào khi chuyển trạng thái không.
+- [ ] Chưa xử lý: issue **có sẵn** đang ở Open (hiện chỉ đổi trạng thái cho issue mới tạo).
 
 ## Việc có thể làm tiếp
 - Nếu Type of work phụ thuộc Phase: lấy request phát sinh khi đổi Phase trong form, rồi kiểm tra theo cặp Phase/Type.
