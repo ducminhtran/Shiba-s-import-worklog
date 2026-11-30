@@ -64,6 +64,7 @@
   loadCss(base + 'css/style.css' + ver)
     .then(function () { return window.XLSX ? null : loadScript(XLSX_URL); })
     .then(function () { return window.SWICore ? null : loadScript(base + 'js/core.js' + ver); })
+    .then(function () { return window.SWIForms ? null : loadScript(base + 'js/forms.js' + ver); })
     .then(function () { return window.SWIApp ? null : loadScript(base + 'js/app.js' + ver); })
     .then(function () {
       box.textContent = '';

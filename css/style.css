@@ -124,5 +124,7 @@ body.swi-page {
 .swi-tag.swi-ok { color: var(--swi-ok); background: var(--swi-ok-bg); }
 .swi-tag.swi-warn { color: var(--swi-warn); background: var(--swi-warn-bg); }
 .swi-tag.swi-err { color: var(--swi-err); background: var(--swi-err-bg); }
+.swi-tag.swi-new { color: #3a4bd1; background: #e8ebff; }
+.swi-c-new { color: #3a4bd1; }
 .swi-tag.swi-run { color: var(--swi-accent-dark); background: #fbe7d6; }
 .swi-root a { color: var(--swi-accent-dark); }

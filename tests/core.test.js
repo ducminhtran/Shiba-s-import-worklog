@@ -4,12 +4,18 @@ const assert = require('node:assert/strict');
 const C = require('../js/core.js');
 
 test('detectColumns: template headers', () => {
-  const cols = C.detectColumns(['Issue ID', 'Ngày (dd/mm/yyyy)', 'Đến ngày (tùy chọn)', 'Số giờ (mỗi ngày)', 'Phase', 'Type of work', 'Mô tả', 'OT', 'X-Jobs']);
-  assert.deepEqual(cols, { issue: 0, date: 1, endDate: 2, hours: 3, phase: 4, activity: 5, comment: 6, ot: 7, xjob: 8 });
+  const cols = C.detectColumns([
+    'Issue ID', 'Dự án', 'Tracker', 'Subject', 'Mô tả issue', 'Start date', 'Due date', 'Assignee', 'Component', 'Original Estimate',
+    'Ngày (dd/mm/yyyy)', 'Đến ngày (tùy chọn)', 'Số giờ (mỗi ngày)', 'Phase', 'Type of work', 'Mô tả', 'OT', 'X-Jobs'
+  ]);
+  assert.deepEqual(cols, {
+    issue: 0, project: 1, tracker: 2, subject: 3, issueDesc: 4, startDate: 5, dueDate: 6, assignee: 7, estimate: 9,
+    date: 10, endDate: 11, hours: 12, phase: 13, activity: 14, comment: 15, ot: 16, xjob: 17
+  });
 });
 
 test('detectColumns: English headers in another order', () => {
-  const cols = C.detectColumns(['Description', 'Foo', 'Hour per day', 'Start Date', 'End Date', 'Issue', 'Type of work', 'Phase']);
+  const cols = C.detectColumns(['Description', 'Foo', 'Hour per day', 'Date', 'End Date', 'Issue', 'Type of work', 'Phase']);
   assert.equal(cols.comment, 0);
   assert.equal(cols.hours, 2);
   assert.equal(cols.date, 3);
@@ -104,6 +110,13 @@ test('flattenErrors', () => {
   assert.equal(C.flattenErrors({ success: false, message: 'Bad' }), 'Bad');
   assert.equal(C.flattenErrors({ error: 'Nope' }), 'Nope');
   assert.equal(C.flattenErrors(null), '');
+});
+
+test('groupKey: same subject (case/space-insensitive) + start date => same issue', () => {
+  assert.equal(C.groupKey('pqa', ' Review  báo cáo ', '2026-11-01'), C.groupKey('PQA', 'review báo cáo', '2026-11-01'));
+  assert.notEqual(C.groupKey('pqa', 'Review báo cáo', '2026-11-01'), C.groupKey('pqa', 'Review báo cáo', '2026-11-02'));
+  assert.notEqual(C.groupKey('pqa', 'Họp', '2026-11-01'), C.groupKey('pqa', 'Hợp', '2026-11-01'));
+  assert.notEqual(C.groupKey('a', 'X', ''), C.groupKey('b', 'X', ''));
 });
 
 test('dupKey and fmtDMY', () => {

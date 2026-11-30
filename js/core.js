@@ -38,7 +38,17 @@
   // Order matters: earlier fields win when a header matches several aliases.
   var HEADER_ALIASES = {
     issue: ['issue', 'issue id', 'issue no', 'task', 'task id', 'ma task', 'ma issue', 'so issue', 'id'],
-    date: ['date', 'start date', 'ngay', 'tu ngay', 'ngay bat dau', 'ngay lam', 'ngay log', 'ngay lam viec', 'spent on', 'work date'],
+    // columns used only when a new issue must be created (Issue ID blank)
+    project: ['du an', 'project', 'ma du an', 'project id'],
+    subject: ['subject', 'tieu de', 'ten task', 'ten issue', 'task name', 'issue name'],
+    issueDesc: ['mo ta issue', 'mo ta task', 'issue description', 'task description'],
+    tracker: ['tracker', 'loai issue'],
+    startDate: ['start date', 'ngay bat dau'],
+    dueDate: ['due date', 'han hoan thanh', 'ngay het han', 'deadline'],
+    assignee: ['assignee', 'assigned to', 'nguoi thuc hien'],
+    estimate: ['original estimate', 'estimated time', 'estimate', 'uoc tinh'],
+    // worklog columns
+    date: ['date', 'ngay', 'tu ngay', 'ngay lam', 'ngay log', 'ngay lam viec', 'spent on', 'work date'],
     endDate: ['end date', 'to date', 'den ngay', 'ngay ket thuc'],
     hours: ['hours', 'hour', 'hour per day', 'gio', 'so gio', 'so gio ngay', 'spent time', 'time', 'effort', 'thoi gian'],
     phase: ['phase', 'giai doan'],
@@ -215,6 +225,14 @@
     ].join('|');
   }
 
+  // Rows with the same project + Subject + Start date share one new issue.
+  // Subject compare: trim, collapse spaces, ignore case (accents kept: "Họp" != "Hợp").
+  function groupKey(project, subject, startDate) {
+    var s = String(subject == null ? '' : subject).trim().replace(/\s+/g, ' ').toLowerCase();
+    var p = String(project == null ? '' : project).trim().toLowerCase();
+    return p + '|' + s + '|' + (startDate || '');
+  }
+
   // "2026-11-30" -> "30/11/2026"
   function fmtDMY(ymdStr) {
     var m = String(ymdStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -237,6 +255,7 @@
     matchOption: matchOption,
     flattenErrors: flattenErrors,
     dupKey: dupKey,
+    groupKey: groupKey,
     fmtDMY: fmtDMY
   };
 });

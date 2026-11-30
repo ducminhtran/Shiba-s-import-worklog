@@ -20,10 +20,21 @@
 ## Redmine FIS (kiểm tra ngày 30/11/2026)
 - REST API bật, không có CORS, không có CSP, nginx, Redmine cài ở thư mục gốc.
 
+## Tạo issue (30/11/2026)
+- Người dùng xác nhận: import worklog vào issue có sẵn đã chạy được.
+- Yêu cầu mới: dòng để trống Issue ID và có Subject thì tạo issue mới. Các dòng cùng **Subject + Start date** (thêm điều kiện cùng dự án) dùng chung issue tạo ở dòng đầu tiên.
+- Form tạo issue của FIS (`POST /projects/pqa_activity_2020/issues` trả 302) có các trường bắt buộc: Tracker, Subject, Description, Status, Priority, Start date, Due date, Component, Original Estimate, Security Level (mặc định Internal). Có link "Assign to me".
+- Cách làm (`js/forms.js`): đọc form `/projects/:p/issues/new`, giữ mọi giá trị mặc định, ghi đè theo Excel bằng cách ghép tên cột với **nhãn** trong form. Gửi POST giống trình duyệt, rồi lấy ID từ URL sau khi chuyển hướng.
+- Mặc định khi bỏ trống: Description = Subject; Start/Due = ngày log sớm nhất/muộn nhất; Assignee = bản thân; Original Estimate = tổng số giờ log.
+- Phase/Type of work của issue mới được kiểm tra trước, bằng form worklog của một issue có sẵn trong cùng dự án. Sau khi tạo issue, web kiểm tra lại với form thật của issue đó.
+- Chưa xác minh: nhãn "Original Estimate" là custom field hay `estimated_hours` (code xử lý được cả hai); nhãn Component có thể ứng với `issue[category_id]`.
+
 ## Trạng thái
 - [x] v1 theo API chuẩn: sai với Redmine FIS.
 - [x] v2 theo plugin FIS Worklogs: Phase/Type of work đọc riêng cho từng issue, có Period, OT, X-Jobs.
-- [ ] Người dùng thử v2 với Redmine thật.
+- [x] Người dùng thử v2: log work vào issue có sẵn chạy được.
+- [x] v3: tạo issue từ Excel (`js/forms.js`), gom nhóm theo Dự án + Subject + Start date.
+- [ ] Người dùng thử v3 với Redmine thật.
 
 ## Việc có thể làm tiếp
 - Nếu Type of work phụ thuộc Phase: lấy request phát sinh khi đổi Phase trong form, rồi kiểm tra theo cặp Phase/Type.

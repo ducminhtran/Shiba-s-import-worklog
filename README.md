@@ -17,9 +17,29 @@ Công cụ **log work hàng loạt từ file Excel lên Redmine FIS** (https://r
 
 ## Định dạng file Excel
 
+### Tạo issue mới (khi Issue ID để trống)
+
+Các dòng có **cùng Dự án, Subject và Start date** sẽ dùng chung một issue. Issue được tạo ở dòng đầu tiên, các dòng sau dùng lại ID đó. Subject khác nhau, hoặc Start date khác nhau, sẽ tạo issue khác.
+
+| Cột | Bắt buộc | Mặc định khi bỏ trống |
+|---|---|---|
+| Subject | Có | |
+| Dự án | Có* | *Dự án của trang đang mở khi bấm bookmark. Có thể ghi identifier (vd `pqa_activity_2020`) hoặc tên dự án |
+| Tracker | Không | Tracker mặc định của form |
+| Mô tả issue | Không | Lấy theo Subject |
+| Start date | Không | Ngày log sớm nhất của issue |
+| Due date | Không | Ngày log muộn nhất của issue |
+| Assignee | Không | Giao cho chính bạn |
+| Original Estimate | Không | Tổng số giờ log của issue |
+| Component và các cột khác | Tùy form | Tên cột phải trùng **tên nhãn** trong form tạo issue (vd Component, Status, Priority, Security Level, Module). Bỏ trống thì giữ mặc định của form |
+
+Trước khi import, web mở form tạo issue của dự án để kiểm tra. Nếu thiếu trường bắt buộc, hoặc giá trị không có trong danh sách, web sẽ báo lỗi.
+
+### Cột worklog
+
 | Cột | Bắt buộc | Cách nhập |
 |---|---|---|
-| Issue ID | Có | `186611`, `#186611`, hoặc link `.../issues/186611` |
+| Issue ID | Có, trừ khi tạo issue mới | `186611`, `#186611`, hoặc link `.../issues/186611` |
 | Ngày | Có | `dd/mm/yyyy`, hoặc ô kiểu Date của Excel |
 | Đến ngày | Không | Chỉ điền khi log theo khoảng ngày (Period). Khi đó Số giờ là số giờ **mỗi ngày** |
 | Số giờ | Có | `4`, `1,5`, `1.5h`, `1:30`, `1h30`, `90p` |
@@ -40,6 +60,9 @@ Công cụ chạy **ngay trong trang Redmine**. Bookmark chèn script vào trang
 |---|---|
 | Đọc form, danh sách Phase/Type of work và token | `GET /issues/:id/fis_worklogs/new` |
 | Ghi worklog | `POST /issues/:id/fis_worklogs`, gửi form data `worklog[...]` kèm `authenticity_token` |
+| Đọc form tạo issue (giá trị mặc định, nhãn, danh sách lựa chọn) | `GET /projects/:p/issues/new[?issue[tracker_id]=X]` |
+| Tạo issue | `POST /projects/:p/issues`, gửi giống nút Create. Redmine trả 302 tới `/issues/:id` và web lấy ID từ đó |
+| Đọc Phase/Type of work của dự án trước khi tạo issue | Lấy 1 issue bất kỳ trong dự án, rồi `GET /issues/:id/fis_worklogs/new` |
 | Kiểm tra trùng (nếu có API key) | `GET /time_entries.json` |
 
 Công cụ dùng phiên đăng nhập hiện tại. API key chỉ để đọc dữ liệu kiểm tra trùng và được lấy tự động từ `/my/api_key`.
@@ -50,7 +73,8 @@ Công cụ dùng phiên đăng nhập hiện tại. API key chỉ để đọc d
 |---|---|
 | `index.html` | Trang hướng dẫn, nút bookmarklet, tải file mẫu |
 | `js/inject.js` | Loader cho bookmarklet: chạy trong trang Redmine và hiện giao diện dạng overlay |
-| `js/app.js` | Giao diện, đọc Excel, gọi plugin FIS Worklogs |
+| `js/app.js` | Giao diện, đọc Excel, tạo issue, gọi plugin FIS Worklogs |
+| `js/forms.js` | Đọc form tạo issue của Redmine và dựng dữ liệu gửi đi (giữ mặc định, ghi đè theo Excel) |
 | `js/core.js` | Hàm thuần: nhận diện cột, đọc ngày, giờ, cờ, so khớp lựa chọn, đọc lỗi. Có unit test |
 | `css/style.css` | Giao diện. Mọi class có tiền tố `swi-` để không lẫn với CSS của Redmine |
 | `tests/core.test.js` | Unit test, chạy bằng `node --test` trên GitHub Actions |
