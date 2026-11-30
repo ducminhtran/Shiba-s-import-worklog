@@ -3,18 +3,21 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const C = require('../js/core.js');
 
-test('detectColumns: Vietnamese template headers', () => {
-  const cols = C.detectColumns(['Issue ID', 'Ngày (dd/mm/yyyy)', 'Số giờ', 'Hoạt động', 'Ghi chú', 'User (tùy chọn)', 'Dự án (tùy chọn)']);
-  assert.deepEqual(cols, { issue: 0, date: 1, hours: 2, activity: 3, comment: 4, user: 5, project: 6 });
+test('detectColumns: template headers', () => {
+  const cols = C.detectColumns(['Issue ID', 'Ngày (dd/mm/yyyy)', 'Đến ngày (tùy chọn)', 'Số giờ (mỗi ngày)', 'Phase', 'Type of work', 'Mô tả', 'OT', 'X-Jobs']);
+  assert.deepEqual(cols, { issue: 0, date: 1, endDate: 2, hours: 3, phase: 4, activity: 5, comment: 6, ot: 7, xjob: 8 });
 });
 
-test('detectColumns: English headers, other order, unknown columns', () => {
-  const cols = C.detectColumns(['Comment', 'Foo', 'Hours', 'Date', '#', 'Activity']);
+test('detectColumns: English headers in another order', () => {
+  const cols = C.detectColumns(['Description', 'Foo', 'Hour per day', 'Start Date', 'End Date', 'Issue', 'Type of work', 'Phase']);
   assert.equal(cols.comment, 0);
   assert.equal(cols.hours, 2);
   assert.equal(cols.date, 3);
-  assert.equal(cols.activity, 5);
-  assert.equal(cols.issue, undefined);
+  assert.equal(cols.endDate, 4);
+  assert.equal(cols.issue, 5);
+  assert.equal(cols.activity, 6);
+  assert.equal(cols.phase, 7);
+  assert.equal(cols.ot, undefined);
 });
 
 test('detectColumns: prefix match', () => {
@@ -68,20 +71,39 @@ test('parseHours', () => {
   assert.ok(Number.isNaN(C.parseHours('')));
 });
 
-test('matchActivity', () => {
-  const acts = [
-    { id: 8, name: 'Design', is_default: false },
-    { id: 9, name: 'Development', is_default: true },
-    { id: 10, name: 'Kiểm thử', is_default: false },
-    { id: 11, name: 'Old', active: false }
+test('parseFlag', () => {
+  assert.equal(C.parseFlag('x'), true);
+  assert.equal(C.parseFlag('X'), true);
+  assert.equal(C.parseFlag('Có'), true);
+  assert.equal(C.parseFlag(1), true);
+  assert.equal(C.parseFlag(true), true);
+  assert.equal(C.parseFlag(''), false);
+  assert.equal(C.parseFlag(0), false);
+  assert.equal(C.parseFlag('không'), false);
+  assert.equal(C.parseFlag(null), false);
+});
+
+test('matchOption', () => {
+  const phases = [
+    { id: '176', name: 'Daily Activity' },
+    { id: '183', name: 'Training' },
+    { id: '200', name: 'Phân tích' }
   ];
-  assert.equal(C.matchActivity('development', acts).id, 9);
-  assert.equal(C.matchActivity('Kiem thu', acts).id, 10);
-  assert.equal(C.matchActivity('8', acts).id, 8);
-  assert.equal(C.matchActivity('', acts).id, 9);
-  assert.equal(C.matchActivity('Old', acts), null);
-  assert.equal(C.matchActivity('Nope', acts), null);
-  assert.equal(C.matchActivity('12', []).id, 12);
+  assert.equal(C.matchOption('daily activity', phases).id, '176');
+  assert.equal(C.matchOption(' Training ', phases).id, '183');
+  assert.equal(C.matchOption('Phan tich', phases).id, '200');
+  assert.equal(C.matchOption('176', phases).id, '176');
+  assert.equal(C.matchOption(176, phases).id, '176');
+  assert.equal(C.matchOption('', phases), null);
+  assert.equal(C.matchOption('Coding', phases), null);
+});
+
+test('flattenErrors', () => {
+  assert.equal(C.flattenErrors({ errors: ["Hours can't be blank"] }), "Hours can't be blank");
+  assert.equal(C.flattenErrors({ errors: { hours: ["can't be blank"], phase: ['is required'] } }), "hours: can't be blank; phase: is required");
+  assert.equal(C.flattenErrors({ success: false, message: 'Bad' }), 'Bad');
+  assert.equal(C.flattenErrors({ error: 'Nope' }), 'Nope');
+  assert.equal(C.flattenErrors(null), '');
 });
 
 test('dupKey and fmtDMY', () => {

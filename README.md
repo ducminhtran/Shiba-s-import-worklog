@@ -1,84 +1,56 @@
 # 🐕 Shiba Import Worklog
 
-Web tĩnh (chạy trên GitHub Pages) để **import worklog (log time) từ file Excel lên Redmine**.
+Công cụ **log work hàng loạt từ file Excel lên Redmine FIS** (https://redmine.fis.com.vn). Redmine FIS dùng plugin **FIS Worklogs**, công cụ này làm việc với plugin đó.
 
 - Đọc file Excel (.xlsx, .xls, .csv) và tự nhận diện cột theo tên tiếng Việt hoặc tiếng Anh.
-- Kiểm tra trước khi import: issue có tồn tại không, ngày và số giờ có hợp lệ không, hoạt động có đúng tên không.
-- Phát hiện dòng **đã có trên Redmine** (cùng issue, ngày, số giờ, ghi chú) để tránh log trùng.
-- Cảnh báo khi tổng giờ trong một ngày vượt 8h (đã tính cả giờ đang có trên Redmine).
-- Import hàng loạt, có thanh tiến độ và nút dừng. Có thể chạy lại các dòng bị lỗi.
-- Xuất file Excel kết quả, gồm ID time entry và lỗi của từng dòng.
+- Kiểm tra trước khi import: issue có mở được form Log Work không, Phase và Type of work có đúng danh sách của issue đó không, ngày và số giờ có hợp lệ không.
+- Hỗ trợ log theo khoảng ngày (Period), OT và X-Jobs.
+- Phát hiện dòng trùng trong file. Khi có API key, công cụ còn so với time entry đã có trên Redmine và cảnh báo nếu một ngày vượt 8h.
+- Import hàng loạt, có thanh tiến độ và nút dừng. Cuối cùng xuất file Excel kết quả.
 
 ## Cách dùng
 
-### Cách A: Bookmarklet (khuyên dùng, không cần CORS)
-
-1. Mở trang GitHub Pages của repo: `https://ducminhtran.github.io/Shiba-s-import-worklog/`.
+1. Mở trang `https://ducminhtran.github.io/Shiba-s-import-worklog/`.
 2. Kéo nút **🐕 Import Worklog** lên thanh Bookmark.
-3. Mở Redmine, đăng nhập, rồi bấm bookmark. Giao diện import hiện ngay trên trang Redmine. API key được lấy tự động.
-
-Bookmark chạy trong chính trang Redmine nên trình duyệt coi đây là request cùng nguồn. Cách này dùng được cả với Redmine nội bộ chạy http.
-
-> Nếu bookmark báo lỗi "không tải được script", Redmine đang bật Content-Security-Policy và chặn script ngoài. Hãy nhờ admin cho phép domain `ducminhtran.github.io` và `cdn.sheetjs.com`.
-
-### Cách B: Dùng trực tiếp trên trang GitHub Pages
-
-Cách này chỉ chạy khi Redmine dùng **https** và admin đã bật CORS. Ví dụ cấu hình Nginx đặt trước Redmine:
-
-```nginx
-location / {
-    if ($request_method = OPTIONS) {
-        add_header Access-Control-Allow-Origin  "https://ducminhtran.github.io";
-        add_header Access-Control-Allow-Methods "GET, POST, OPTIONS";
-        add_header Access-Control-Allow-Headers "X-Redmine-API-Key, Content-Type";
-        add_header Access-Control-Max-Age 86400;
-        return 204;
-    }
-    add_header Access-Control-Allow-Origin "https://ducminhtran.github.io" always;
-    proxy_pass http://redmine_upstream;
-}
-```
+3. Tải file mẫu và điền worklog.
+4. Mở Redmine, đăng nhập, rồi bấm bookmark. Chọn file, kiểm tra, rồi bấm Import.
 
 ## Định dạng file Excel
 
-Bấm **Tải file mẫu** trong web để có file đúng định dạng. File mẫu có sẵn danh sách Hoạt động của Redmine sau khi bạn đã kết nối.
-
 | Cột | Bắt buộc | Cách nhập |
 |---|---|---|
-| Issue ID | Có | `1234`, `#1234`, hoặc link `.../issues/1234` |
+| Issue ID | Có | `186611`, `#186611`, hoặc link `.../issues/186611` |
 | Ngày | Có | `dd/mm/yyyy`, hoặc ô kiểu Date của Excel |
+| Đến ngày | Không | Chỉ điền khi log theo khoảng ngày (Period). Khi đó Số giờ là số giờ **mỗi ngày** |
 | Số giờ | Có | `4`, `1,5`, `1.5h`, `1:30`, `1h30`, `90p` |
-| Hoạt động | Không | Tên hoặc ID hoạt động. Bỏ trống thì dùng hoạt động mặc định |
-| Ghi chú | Không | Nội dung công việc |
-| User | Không | Bỏ trống thì log cho chính bạn. Để log thay người khác, ghi User ID hoặc login (cần quyền *Log time for other users*) |
-| Dự án | Không | Chỉ dùng khi log time không gắn issue: ghi identifier của dự án |
+| Phase | Có | Tên Phase đúng như trong form Log Work, ví dụ `Daily Activity`. Mỗi dự án có danh sách riêng |
+| Type of work | Có | Ví dụ `Create`, `Correct`, `Study`, `Review`, `Test` |
+| Mô tả | Có | Description |
+| OT | Không | Ghi `x` nếu là làm thêm giờ |
+| X-Jobs | Không | Ghi `x` nếu là X-Jobs |
 
-- Web đọc sheet tên `Worklogs` nếu có, nếu không thì đọc sheet đầu tiên.
-- Dòng tiêu đề có thể nằm trong 10 dòng đầu. Thứ tự cột không quan trọng.
+- Web đọc sheet tên `Worklogs` nếu có, nếu không thì đọc sheet đầu tiên. Dòng tiêu đề có thể nằm trong 10 dòng đầu. Thứ tự cột không quan trọng.
 - Ngày dạng chữ luôn được hiểu là **ngày/tháng/năm**.
 
-## Yêu cầu phía Redmine
+## Cách hoạt động
 
-- Admin bật **Administration → Settings → API → Enable REST web service**.
-- Người dùng có quyền *Log spent time* trong dự án.
+Công cụ chạy **ngay trong trang Redmine**. Bookmark chèn script vào trang, nên request là cùng nguồn và không cần CORS. Công cụ gửi đúng các request mà form "Log Work" vẫn gửi:
 
-## Bảo mật
+| Bước | Request |
+|---|---|
+| Đọc form, danh sách Phase/Type of work và token | `GET /issues/:id/fis_worklogs/new` |
+| Ghi worklog | `POST /issues/:id/fis_worklogs`, gửi form data `worklog[...]` kèm `authenticity_token` |
+| Kiểm tra trùng (nếu có API key) | `GET /time_entries.json` |
 
-- Web không có server riêng. Trình duyệt của bạn gọi thẳng tới Redmine.
-- API key chỉ được lưu trong `localStorage` của trình duyệt khi bạn chọn "Ghi nhớ".
+Công cụ dùng phiên đăng nhập hiện tại. API key chỉ để đọc dữ liệu kiểm tra trùng và được lấy tự động từ `/my/api_key`.
 
 ## Cấu trúc mã nguồn
 
 | File | Vai trò |
 |---|---|
-| `index.html` | Trang chính, gồm nút bookmarklet và cách B |
-| `js/core.js` | Hàm thuần: nhận diện cột, đọc ngày và số giờ, so khớp hoạt động. Có unit test |
-| `js/app.js` | Giao diện và các lệnh gọi Redmine REST API |
+| `index.html` | Trang hướng dẫn, nút bookmarklet, tải file mẫu |
 | `js/inject.js` | Loader cho bookmarklet: chạy trong trang Redmine và hiện giao diện dạng overlay |
+| `js/app.js` | Giao diện, đọc Excel, gọi plugin FIS Worklogs |
+| `js/core.js` | Hàm thuần: nhận diện cột, đọc ngày, giờ, cờ, so khớp lựa chọn, đọc lỗi. Có unit test |
 | `css/style.css` | Giao diện. Mọi class có tiền tố `swi-` để không lẫn với CSS của Redmine |
 | `tests/core.test.js` | Unit test, chạy bằng `node --test` trên GitHub Actions |
-
-## Bật GitHub Pages
-
-Vào **Settings → Pages → Build and deployment**, chọn *Deploy from a branch*, branch `main`, thư mục `/ (root)`, rồi bấm **Save**.
-

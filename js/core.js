@@ -35,14 +35,17 @@
 
   /* ---------- Header detection ---------- */
 
+  // Order matters: earlier fields win when a header matches several aliases.
   var HEADER_ALIASES = {
     issue: ['issue', 'issue id', 'issue no', 'task', 'task id', 'ma task', 'ma issue', 'so issue', 'id'],
-    date: ['date', 'ngay', 'ngay lam', 'ngay log', 'ngay lam viec', 'spent on', 'work date'],
-    hours: ['hours', 'hour', 'gio', 'so gio', 'spent time', 'time', 'effort', 'thoi gian'],
-    activity: ['activity', 'hoat dong', 'loai cong viec', 'loai'],
-    comment: ['comment', 'comments', 'ghi chu', 'noi dung', 'mo ta', 'description', 'note', 'cong viec'],
-    user: ['user', 'user id', 'login', 'nguoi log', 'nhan vien', 'tai khoan'],
-    project: ['project', 'project id', 'du an', 'ma du an']
+    date: ['date', 'start date', 'ngay', 'tu ngay', 'ngay bat dau', 'ngay lam', 'ngay log', 'ngay lam viec', 'spent on', 'work date'],
+    endDate: ['end date', 'to date', 'den ngay', 'ngay ket thuc'],
+    hours: ['hours', 'hour', 'hour per day', 'gio', 'so gio', 'so gio ngay', 'spent time', 'time', 'effort', 'thoi gian'],
+    phase: ['phase', 'giai doan'],
+    activity: ['type of work', 'type', 'activity', 'hoat dong', 'loai cong viec', 'loai'],
+    comment: ['description', 'desc', 'comment', 'comments', 'ghi chu', 'noi dung', 'mo ta', 'note', 'cong viec'],
+    ot: ['ot', 'overtime', 'tang ca', 'lam them'],
+    xjob: ['x jobs', 'x job', 'xjob', 'xjobs']
   };
 
   // "Ngày (dd/mm/yyyy)" -> "ngay"
@@ -159,21 +162,48 @@
     return NaN;
   }
 
-  // activities: [{id, name, is_default, active}] from /enumerations/time_entry_activities.json
-  function matchActivity(text, activities) {
-    var list = (activities || []).filter(function (a) { return a.active !== false; });
+  // "x" | "1" | "yes" | "có" | "true" | "ot" | true | 1 -> true; blank / "0" / "no" / "không" -> false
+  function parseFlag(v) {
+    if (v === true) return true;
+    if (v == null || v === false) return false;
+    if (typeof v === 'number') return v !== 0;
+    var s = norm(v);
+    if (!s) return false;
+    return ['x', '1', 'y', 'yes', 'co', 'true', 'ot', 'xjob', 'x jobs', 'v'].indexOf(s) >= 0;
+  }
+
+  // options: [{id, name}]. Match by exact id ("176") or by name ignoring case/accents. Blank -> null.
+  function matchOption(text, options) {
+    var list = options || [];
     var t = String(text == null ? '' : text).trim();
-    if (!t) {
-      return list.filter(function (a) { return a.is_default; })[0] || null;
-    }
-    if (/^\d+$/.test(t)) {
-      var id = parseInt(t, 10);
-      var byId = list.filter(function (a) { return a.id === id; })[0];
-      if (byId) return byId;
-      if (!list.length) return { id: id, name: '#' + id };
-    }
+    if (!t) return null;
+    var byId = list.filter(function (o) { return String(o.id) === t; })[0];
+    if (byId) return byId;
     var n = norm(t);
-    return list.filter(function (a) { return norm(a.name) === n; })[0] || null;
+    return list.filter(function (o) { return norm(o.name) === n; })[0] || null;
+  }
+
+  // Turn any Rails-style error JSON into a readable string.
+  // {"errors":["Hours can't be blank"]} | {"errors":{"hours":["can't be blank"]}} | {"error":"..."} | {"message":"..."}
+  function flattenErrors(data) {
+    var out = [];
+    function walk(v, key) {
+      if (v == null) return;
+      if (typeof v === 'string' || typeof v === 'number') {
+        var s = String(v).trim();
+        if (s) out.push(key ? key + ': ' + s : s);
+      } else if (Array.isArray(v)) {
+        v.forEach(function (x) { walk(x, key); });
+      } else if (typeof v === 'object') {
+        Object.keys(v).forEach(function (k) {
+          if (/^(status|success|ok|id|code)$/i.test(k)) return;
+          var childKey = /^(errors?|messages?|full_messages|base|detail)$/i.test(k) ? key : k;
+          walk(v[k], childKey);
+        });
+      }
+    }
+    walk(data, '');
+    return out.join('; ');
   }
 
   function dupKey(issueId, date, hours, comment) {
@@ -203,7 +233,9 @@
     serialToYMD: serialToYMD,
     parseDate: parseDate,
     parseHours: parseHours,
-    matchActivity: matchActivity,
+    parseFlag: parseFlag,
+    matchOption: matchOption,
+    flattenErrors: flattenErrors,
     dupKey: dupKey,
     fmtDMY: fmtDMY
   };

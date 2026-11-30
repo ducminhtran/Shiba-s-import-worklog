@@ -1,26 +1,23 @@
 /*
- * Shiba Import Worklog - UI + Redmine REST API.
+ * Shiba Import Worklog - UI + FIS Worklog plugin calls.
+ * Runs INSIDE a Redmine page (loaded by js/inject.js), so requests are same-origin and use the
+ * logged-in session + Rails CSRF token, exactly like the "Log Work" form:
+ *   GET  /issues/:id/fis_worklogs/new   -> HTML form (authenticity_token, Phase + Type of work options)
+ *   POST /issues/:id/fis_worklogs       -> form data worklog[...]; 200 JSON on success, 422 JSON on error
+ * The REST API key (optional) is only used to read existing time entries for duplicate checks.
+ *
  * Requires: window.XLSX (SheetJS) and window.SWICore (js/core.js).
- * Usage: SWIApp.mount(element, { mode: 'direct' | 'inject', baseUrl?: string, onClose?: function })
+ * Usage: SWIApp.mount(element, { baseUrl: string, onClose?: function })
+ *        SWIApp.downloadTemplate(phases?, activities?)
  */
 (function () {
   'use strict';
 
   var C = window.SWICore;
   var MAX_DAY_HOURS = 8;
-  var DEFAULT_REDMINE_URL = 'https://redmine.fis.com.vn';
-
-  var store = {
-    get: function (k) {
-      try { return window.localStorage.getItem(k); } catch (e) { return null; }
-    },
-    set: function (k, v) {
-      try {
-        if (v == null) window.localStorage.removeItem(k);
-        else window.localStorage.setItem(k, v);
-      } catch (e) { /* storage blocked: ignore */ }
-    }
-  };
+  // Fallback lists for the template only (real options are read per issue from Redmine).
+  var SAMPLE_PHASES = ['Daily Activity', 'Training', 'Meeting', 'Seminar', 'Presales', 'Research', 'Others'];
+  var SAMPLE_ACTIVITIES = ['Create', 'Correct', 'Study', 'Review', 'Test'];
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -28,20 +25,19 @@
     });
   }
 
-  function normalizeUrl(u) {
-    u = String(u || '').trim();
-    if (!u) return '';
-    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
-    return u.replace(/[?#].*$/, '').replace(/\/+$/, '');
-  }
-
   function todayYMD() {
     var d = new Date();
     return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
   }
 
+  function addDays(ymdStr, n) {
+    var p = ymdStr.split('-');
+    var d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2] + n));
+    return d.toISOString().slice(0, 10);
+  }
+
   function sumHours(rows) {
-    return C.round2(rows.reduce(function (s, r) { return s + (isNaN(r.hours) ? 0 : r.hours); }, 0));
+    return C.round2(rows.reduce(function (s, r) { return s + (isNaN(r.hours) ? 0 : r.hours * (r.days || 1)); }, 0));
   }
 
   function unique(arr) {
@@ -54,26 +50,76 @@
     });
   }
 
-  function template(mode) {
-    var inject = mode === 'inject';
+  function seq(items, fn) {
+    return items.reduce(function (p, item) {
+      return p.then(function () { return fn(item); });
+    }, Promise.resolve());
+  }
+
+  /* ---------- Template (also used by index.html) ---------- */
+  function downloadTemplate(phases, activities) {
+    var XLSX = window.XLSX;
+    if (!XLSX) return;
+    var ph = (phases && phases.length ? phases.map(function (o) { return o.name; }) : SAMPLE_PHASES);
+    var ac = (activities && activities.length ? activities.map(function (o) { return o.name; }) : SAMPLE_ACTIVITIES);
+    var d = C.fmtDMY(todayYMD());
+    var data = [
+      ['Issue ID', 'Ngày', 'Đến ngày', 'Số giờ', 'Phase', 'Type of work', 'Mô tả', 'OT', 'X-Jobs'],
+      [186611, d, '', 4, ph[0], ac[0], 'Phân tích yêu cầu chức năng A', '', ''],
+      [186611, d, '', 2, ph[Math.min(2, ph.length - 1)], ac[Math.min(3, ac.length - 1)], 'Họp review với khách hàng', 'x', ''],
+      [186611, C.fmtDMY(addDays(todayYMD(), -4)), C.fmtDMY(addDays(todayYMD(), -2)), 8, ph[0], ac[0], 'Ví dụ log theo khoảng ngày: điền cột "Đến ngày"', '', '']
+    ];
+    var ws = XLSX.utils.aoa_to_sheet(data);
+    ws['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 8 }, { wch: 16 }, { wch: 14 }, { wch: 45 }, { wch: 5 }, { wch: 7 }];
+
+    var guide = [
+      ['HƯỚNG DẪN NHẬP WORKLOG (Redmine FIS)'],
+      [''],
+      ['Cột', 'Bắt buộc', 'Cách nhập'],
+      ['Issue ID', 'Có', 'Số issue: 186611, #186611 hoặc dán link .../issues/186611'],
+      ['Ngày', 'Có', 'dd/mm/yyyy (ví dụ 30/11/2026) hoặc ô kiểu Date của Excel'],
+      ['Đến ngày', 'Không', 'Chỉ điền khi log theo khoảng ngày (Period). Số giờ khi đó là số giờ MỖI NGÀY'],
+      ['Số giờ', 'Có', 'Hour per day: 4 | 1,5 | 1.5 | 1:30 | 1h30 | 90p'],
+      ['Phase', 'Có', 'Tên Phase đúng như trong form Log Work (mỗi dự án có thể khác nhau)'],
+      ['Type of work', 'Có', 'Tên Type of work đúng như trong form Log Work'],
+      ['Mô tả', 'Có', 'Description'],
+      ['OT', 'Không', 'Ghi x nếu là làm thêm giờ'],
+      ['X-Jobs', 'Không', 'Ghi x nếu là X-Jobs'],
+      [''],
+      ['Ghi chú', '', 'Web đọc sheet tên "Worklogs" (nếu có), nếu không thì đọc sheet đầu tiên. Dòng tiêu đề có thể nằm trong 10 dòng đầu.'],
+      ['', '', 'Sheet "Danh muc" là danh sách tham khảo; web luôn kiểm tra lại với danh sách thật của từng issue.']
+    ];
+    var wsGuide = XLSX.utils.aoa_to_sheet(guide);
+    wsGuide['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 100 }];
+
+    var lists = [['Phase', 'Type of work']];
+    for (var i = 0; i < Math.max(ph.length, ac.length); i++) lists.push([ph[i] || '', ac[i] || '']);
+    var wsList = XLSX.utils.aoa_to_sheet(lists);
+    wsList['!cols'] = [{ wch: 24 }, { wch: 24 }];
+
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Worklogs');
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Huong dan');
+    XLSX.utils.book_append_sheet(wb, wsList, 'Danh muc');
+    XLSX.writeFile(wb, 'mau-import-worklog.xlsx');
+  }
+
+  function template() {
     return '' +
       '<div class="swi-root">' +
       '<div class="swi-head">' +
-      '  <div class="swi-title">🐕 Shiba Import Worklog <span class="swi-badge">' + (inject ? 'Chạy trên Redmine' : 'Kết nối trực tiếp') + '</span></div>' +
-      (inject ? '  <button type="button" class="swi-btn" data-act="close" title="Đóng (Esc)">✕ Đóng</button>' : '') +
+      '  <div class="swi-title">🐕 Shiba Import Worklog</div>' +
+      '  <button type="button" class="swi-btn" data-act="close" title="Đóng (Esc)">✕ Đóng</button>' +
       '</div>' +
 
       '<section class="swi-card">' +
-      '  <h2>1. Kết nối Redmine</h2>' +
-      '  <div class="swi-form">' +
-      '    <label>Địa chỉ Redmine<input type="text" data-el="url" placeholder="https://redmine.congty.vn"' + (inject ? ' readonly' : '') + '></label>' +
-      '    <label>API key<span class="swi-inline"><input type="password" data-el="key" placeholder="My account → API access key" autocomplete="off">' +
-      (inject ? '<button type="button" class="swi-btn" data-act="fetchkey">Lấy tự động</button>' : '') +
-      '<button type="button" class="swi-btn" data-act="togglekey" title="Hiện/ẩn">👁</button></span></label>' +
-      '    <label class="swi-check"><input type="checkbox" data-el="remember"> Ghi nhớ API key trên trình duyệt này</label>' +
-      '  </div>' +
-      '  <div class="swi-actions"><button type="button" class="swi-btn swi-primary" data-act="connect">Kết nối</button></div>' +
+      '  <h2>1. Tài khoản</h2>' +
       '  <div class="swi-msg" data-el="connMsg"></div>' +
+      '  <details class="swi-details" data-el="keyBox">' +
+      '    <summary>API key (không bắt buộc, dùng để kiểm tra worklog trùng)</summary>' +
+      '    <div class="swi-inline"><input type="password" data-el="key" placeholder="My account → API access key" autocomplete="off">' +
+      '    <button type="button" class="swi-btn" data-act="usekey">Dùng key này</button></div>' +
+      '  </details>' +
       '</section>' +
 
       '<section class="swi-card" data-el="step2">' +
@@ -89,17 +135,18 @@
       '<section class="swi-card" data-el="step3" hidden>' +
       '  <h2>3. Kiểm tra &amp; Import</h2>' +
       '  <div class="swi-summary" data-el="summary"></div>' +
-      '  <label class="swi-check"><input type="checkbox" data-el="skipDup" checked> Bỏ qua dòng đã có trên Redmine (trùng issue, ngày, số giờ, ghi chú)</label>' +
+      '  <label class="swi-check"><input type="checkbox" data-el="skipDup" checked> Bỏ qua dòng đã có trên Redmine (trùng issue, ngày, số giờ, mô tả)</label>' +
       '  <div class="swi-actions">' +
       '    <button type="button" class="swi-btn swi-primary" data-act="import">⬆ Import lên Redmine</button>' +
       '    <button type="button" class="swi-btn swi-danger" data-act="stop" hidden>■ Dừng</button>' +
+      '    <button type="button" class="swi-btn" data-act="revalidate">↻ Kiểm tra lại</button>' +
       '    <button type="button" class="swi-btn" data-act="export">⬇ Tải file kết quả</button>' +
       '  </div>' +
       '  <div class="swi-progress" data-el="progressWrap" hidden><div data-el="bar"></div></div>' +
       '  <div class="swi-table-wrap"><table class="swi-table">' +
       '    <thead><tr>' +
       '      <th><input type="checkbox" data-el="selAll" title="Chọn tất cả"></th>' +
-      '      <th>Dòng</th><th>Issue</th><th>Ngày</th><th>Giờ</th><th>Hoạt động</th><th>Ghi chú</th><th>User</th><th>Trạng thái</th>' +
+      '      <th>Dòng</th><th>Issue</th><th>Ngày</th><th>Giờ</th><th>Phase</th><th>Type of work</th><th>Mô tả</th><th>OT/XJ</th><th>Trạng thái</th>' +
       '    </tr></thead>' +
       '    <tbody data-el="tbody"></tbody>' +
       '  </table></div>' +
@@ -110,12 +157,12 @@
   function mount(root, opts) {
     opts = opts || {};
     var S = {
-      mode: opts.mode === 'inject' ? 'inject' : 'direct',
-      baseUrl: '',
+      baseUrl: String(opts.baseUrl || window.location.origin).replace(/[?#].*$/, '').replace(/\/+$/, ''),
+      csrf: (document.querySelector('meta[name="csrf-token"]') || {}).content || '',
       apiKey: '',
       user: null,
-      activities: [],
-      connected: false,
+      forms: {},          // issueId -> { phases, activities, token, subject } | { error }
+      lastForm: null,
       rows: [],
       fileName: '',
       validating: false,
@@ -124,110 +171,58 @@
       notes: []
     };
 
-    root.innerHTML = template(S.mode);
+    root.innerHTML = template();
     var el = {};
     Array.prototype.forEach.call(root.querySelectorAll('[data-el]'), function (n) {
       el[n.getAttribute('data-el')] = n;
     });
-
-    /* ---------- init prefs ---------- */
-    if (S.mode === 'inject') {
-      el.url.value = normalizeUrl(opts.baseUrl || window.location.origin);
-    } else {
-      el.url.value = store.get('swi.url') || DEFAULT_REDMINE_URL;
-    }
-    var savedKey = store.get('swi.key');
-    if (savedKey) {
-      el.key.value = savedKey;
-      el.remember.checked = true;
-    }
 
     function setMsg(node, type, html) {
       node.className = 'swi-msg' + (type ? ' swi-' + type : '');
       node.innerHTML = html || '';
     }
 
-    /* ---------- Redmine API ---------- */
-    function api(method, path, body) {
-      var headers = { 'X-Redmine-API-Key': S.apiKey, 'Accept': 'application/json' };
-      if (body) headers['Content-Type'] = 'application/json';
-      return fetch(S.baseUrl + path, {
-        method: method,
-        headers: headers,
-        body: body ? JSON.stringify(body) : undefined,
-        credentials: S.mode === 'inject' ? 'same-origin' : 'omit',
-        cache: 'no-store'
-      }).then(function (res) {
-        return res.text().then(function (text) {
-          var data = null;
-          if (text) {
-            try { data = JSON.parse(text); } catch (e) { data = null; }
-          }
-          if (!res.ok) {
-            var msg;
-            if (data && data.errors) msg = [].concat(data.errors).join('; ');
-            else if (res.status === 401) msg = 'API key không đúng hoặc Redmine chưa bật REST API (401)';
-            else if (res.status === 403) msg = 'Không có quyền thực hiện (403)';
-            else if (res.status === 404) msg = 'Không tìm thấy (404)';
-            else msg = 'Lỗi HTTP ' + res.status;
-            var err = new Error(msg);
-            err.status = res.status;
-            throw err;
-          }
-          return data;
-        });
-      }, function (e) {
-        var msg = S.mode === 'inject'
-          ? 'Không gọi được Redmine: ' + e.message
-          : 'Không gọi được Redmine. Nguyên nhân thường gặp: Redmine chưa bật CORS cho trang này, Redmine dùng http (trang này là https), hoặc bạn không ở trong mạng công ty. Hãy dùng cách Bookmarklet.';
-        var err = new Error(msg);
-        err.network = true;
-        throw err;
-      });
-    }
+    /* ---------- Account / optional API key ---------- */
+    var loggedAs = document.querySelector('#loggedas a');
+    // Themes may hide #loggedas, so only treat the page as logged-out when a login form / login link is visible.
+    var loggedIn = !!(loggedAs || document.querySelector('a.logout, a[href$="/logout"]')) ||
+      !document.querySelector('#login-form, a.login, a[href$="/login"]');
+    var loginName = loggedAs ? loggedAs.textContent.trim() : '';
 
-    /* ---------- Step 1: connect ---------- */
-    function connect() {
-      S.baseUrl = normalizeUrl(el.url.value);
-      S.apiKey = el.key.value.trim();
-      if (!S.baseUrl) return setMsg(el.connMsg, 'err', 'Hãy nhập địa chỉ Redmine.');
-      if (!S.apiKey) return setMsg(el.connMsg, 'err', 'Hãy nhập API key (Redmine → My account → API access key → Show).');
-      if (S.mode === 'direct' && window.location.protocol === 'https:' && /^http:/i.test(S.baseUrl)) {
-        return setMsg(el.connMsg, 'err', 'Redmine dùng <b>http</b> nên trình duyệt chặn gọi từ trang https này. Hãy dùng cách <b>Bookmarklet</b> ở phía trên.');
+    function showAccount() {
+      if (!loggedIn) {
+        setMsg(el.connMsg, 'err', 'Bạn chưa đăng nhập Redmine. Hãy đăng nhập rồi bấm lại bookmark.');
+        return;
       }
-      el.url.value = S.baseUrl;
-      setMsg(el.connMsg, '', 'Đang kết nối…');
-      S.connected = false;
-      updateUI();
+      var html = 'Đang dùng tài khoản <b>' + esc(loginName || '(đã đăng nhập)') + '</b> trên ' + esc(S.baseUrl) + '.';
+      if (S.user) html += '<br>Kiểm tra trùng: <b>bật</b> (đã có API key).';
+      else html += '<br>Kiểm tra trùng: <b>tắt</b>, vì chưa có API key. Bạn vẫn import bình thường được.';
+      setMsg(el.connMsg, 'ok', html);
+    }
 
-      api('GET', '/users/current.json').then(function (d) {
+    function useKey(key) {
+      S.apiKey = String(key || '').trim();
+      if (!S.apiKey) { S.user = null; showAccount(); return Promise.resolve(); }
+      return fetch(S.baseUrl + '/users/current.json', {
+        headers: { 'X-Redmine-API-Key': S.apiKey, 'Accept': 'application/json' },
+        credentials: 'same-origin', cache: 'no-store'
+      }).then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then(function (d) {
         S.user = d.user;
-        return api('GET', '/enumerations/time_entry_activities.json').then(function (a) {
-          S.activities = (a && a.time_entry_activities) || [];
-        }, function () {
-          S.activities = [];
-        });
-      }).then(function () {
-        S.connected = true;
-        if (S.mode === 'direct') store.set('swi.url', S.baseUrl);
-        store.set('swi.key', el.remember.checked ? S.apiKey : null);
-        var acts = S.activities.filter(function (a) { return a.active !== false; }).map(function (a) {
-          return esc(a.name) + (a.is_default ? ' (mặc định)' : '');
-        });
-        setMsg(el.connMsg, 'ok', 'Đã kết nối. Xin chào <b>' + esc(S.user.firstname + ' ' + S.user.lastname) + '</b> (' + esc(S.user.login) + ').' +
-          (acts.length ? '<br>Hoạt động hợp lệ: ' + acts.join(', ') : '<br>Không đọc được danh sách Hoạt động; cột Hoạt động cần ghi ID dạng số.'));
-        updateUI();
-        if (S.rows.length) validate();
-      }).catch(function (e) {
-        setMsg(el.connMsg, 'err', esc(e.message));
-        updateUI();
+        el.keyBox.open = false;
+        showAccount();
+      }).catch(function () {
+        S.user = null;
+        S.apiKey = '';
+        showAccount();
+        el.connMsg.innerHTML += '<br>API key không dùng được.';
       });
     }
 
-    function fetchKey() {
-      S.baseUrl = normalizeUrl(el.url.value);
-      setMsg(el.connMsg, '', 'Đang lấy API key…');
-      fetch(S.baseUrl + '/my/api_key', { credentials: 'same-origin', cache: 'no-store' })
+    function autoKey() {
+      return fetch(S.baseUrl + '/my/api_key', { credentials: 'same-origin', cache: 'no-store' })
         .then(function (res) { return res.text(); })
         .then(function (html) {
           var doc = new DOMParser().parseFromString(html, 'text/html');
@@ -235,14 +230,119 @@
           var key = node ? node.textContent.trim() : '';
           if (!/^[0-9a-f]{20,}$/i.test(key)) throw new Error('not found');
           el.key.value = key;
-          connect();
+          return useKey(key);
         })
-        .catch(function () {
-          setMsg(el.connMsg, 'err', 'Không lấy được API key tự động. Hãy kiểm tra bạn đã đăng nhập Redmine và admin đã bật REST API, hoặc tự dán key từ My account → API access key.');
-        });
+        .catch(function () { showAccount(); });
     }
 
-    /* ---------- Step 2: read Excel ---------- */
+    /* ---------- FIS worklog form ---------- */
+    function loadForm(issueId) {
+      if (S.forms[issueId]) return Promise.resolve(S.forms[issueId]);
+      return fetch(S.baseUrl + '/issues/' + issueId + '/fis_worklogs/new', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'text/html, */*' }
+      }).then(function (res) {
+        if (/\/login(\?|$)/.test(res.url)) return { error: 'Phiên đăng nhập đã hết hạn, hãy đăng nhập lại Redmine', fatal: true };
+        if (res.status === 404) return { error: 'Không tìm thấy issue #' + issueId };
+        if (res.status === 403) return { error: 'Bạn không có quyền log work vào issue #' + issueId };
+        if (!res.ok) return { error: 'Không mở được form Log Work của issue #' + issueId + ' (HTTP ' + res.status + ')' };
+        return res.text().then(function (html) {
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          var opts = function (name) {
+            var sel = doc.querySelector('select[name="' + name + '"]');
+            if (!sel) return null;
+            return Array.prototype.filter.call(sel.options, function (o) { return o.value !== ''; })
+              .map(function (o) { return { id: o.value, name: o.textContent.trim() }; });
+          };
+          var phases = opts('worklog[phase]');
+          var activities = opts('worklog[activity_id]');
+          if (!phases || !activities) return { error: 'Không đọc được form Log Work của issue #' + issueId };
+          var tokenInput = doc.querySelector('input[name="authenticity_token"]');
+          var subj = doc.querySelector('[data-field="issue"] .fis-wl-static');
+          return {
+            phases: phases,
+            activities: activities,
+            token: tokenInput ? tokenInput.value : '',
+            subject: subj ? (subj.getAttribute('title') || subj.textContent.trim()) : ''
+          };
+        });
+      }, function (e) {
+        return { error: 'Không gọi được Redmine: ' + e.message, fatal: true };
+      }).then(function (f) {
+        if (!f.fatal) S.forms[issueId] = f;
+        if (f.phases) S.lastForm = f;
+        return f;
+      });
+    }
+
+    function postWorklog(r) {
+      var form = S.forms[r.issueId] || {};
+      var body = new URLSearchParams();
+      body.append('authenticity_token', form.token || S.csrf);
+      body.append('worklog[period]', r.endDate ? '1' : '0');
+      body.append('worklog[start_date]', r.date);
+      if (r.endDate) body.append('worklog[end_date]', r.endDate);
+      body.append('worklog[hours]', String(r.hours));
+      body.append('worklog[overtime]', r.ot ? '1' : '0');
+      body.append('worklog[xjob]', r.xjob ? '1' : '0');
+      body.append('worklog[phase]', r.phaseId);
+      body.append('worklog[activity_id]', r.activityId);
+      body.append('worklog[comments]', r.comment);
+      return fetch(S.baseUrl + '/issues/' + r.issueId + '/fis_worklogs', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'X-CSRF-Token': S.csrf, 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+        body: body
+      }).then(function (res) {
+        return res.text().then(function (text) {
+          var data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+          if (/\/login(\?|$)/.test(res.url)) {
+            var e1 = new Error('Phiên đăng nhập đã hết hạn, hãy đăng nhập lại Redmine');
+            e1.fatal = true;
+            throw e1;
+          }
+          var failed = !res.ok || (data && (data.success === false || data.ok === false || (data.errors && C.flattenErrors(data.errors))));
+          if (failed) {
+            var msg = C.flattenErrors(data);
+            if (!msg && res.status === 422 && !data) {
+              msg = 'Token bảo mật hết hạn, hãy tải lại trang Redmine rồi bấm lại bookmark';
+            }
+            throw new Error(msg || ('Lỗi HTTP ' + res.status));
+          }
+          var id = data && (data.id || (data.worklog && data.worklog.id));
+          return { id: id || null };
+        });
+      }, function (e) {
+        var err = new Error('Không gọi được Redmine: ' + e.message);
+        err.fatal = true;
+        throw err;
+      });
+    }
+
+    function fetchEntries(userId, from, to) {
+      var all = [];
+      function page(offset) {
+        return fetch(S.baseUrl + '/time_entries.json?user_id=' + userId + '&from=' + from + '&to=' + to + '&limit=100&offset=' + offset, {
+          headers: { 'X-Redmine-API-Key': S.apiKey, 'Accept': 'application/json' },
+          credentials: 'same-origin', cache: 'no-store'
+        }).then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        }).then(function (d) {
+          var list = (d && d.time_entries) || [];
+          all = all.concat(list);
+          var total = (d && d.total_count) || 0;
+          if (list.length && all.length < total && all.length < 5000) return page(all.length);
+          return all;
+        });
+      }
+      return page(0);
+    }
+
+    /* ---------- Read Excel ---------- */
     function cellText(cell) {
       if (!cell) return '';
       if (cell.w != null) return String(cell.w).trim();
@@ -250,9 +350,8 @@
     }
 
     function loadFile(file) {
-      if (!file) return;
-      if (S.running) return;
-      if (!window.XLSX) return setMsg(el.fileMsg, 'err', 'Chưa tải được thư viện đọc Excel (SheetJS). Kiểm tra kết nối mạng rồi tải lại trang.');
+      if (!file || S.running) return;
+      if (!window.XLSX) return setMsg(el.fileMsg, 'err', 'Chưa tải được thư viện đọc Excel (SheetJS).');
       setMsg(el.fileMsg, '', 'Đang đọc file ' + esc(file.name) + '…');
       file.arrayBuffer().then(function (buf) {
         var XLSX = window.XLSX;
@@ -282,53 +381,52 @@
         if (headerRow < 0) {
           throw new Error('Không tìm thấy dòng tiêu đề trong sheet "' + sheetName + '". Cần ít nhất cột "Ngày" và "Số giờ" (xem file mẫu).');
         }
-        if (cols.issue == null && cols.project == null) {
-          throw new Error('Thiếu cột "Issue ID" (hoặc cột "Dự án" nếu log time không gắn issue).');
-        }
+        var missing = [['issue', 'Issue ID'], ['phase', 'Phase'], ['activity', 'Type of work'], ['comment', 'Mô tả']]
+          .filter(function (x) { return cols[x[0]] == null; }).map(function (x) { return x[1]; });
+        if (missing.length) throw new Error('File thiếu cột: ' + missing.join(', ') + '. Hãy dùng file mẫu.');
 
         var get = function (row, field) {
           return cols[field] == null ? undefined : at(row, range.s.c + cols[field]);
         };
         var rows = [];
         for (var rr = headerRow + 1; rr <= range.e.r; rr++) {
-          var cIssue = get(rr, 'issue');
-          var cDate = get(rr, 'date');
-          var cHours = get(rr, 'hours');
-          var cAct = get(rr, 'activity');
-          var cCmt = get(rr, 'comment');
-          var cUser = get(rr, 'user');
-          var cProj = get(rr, 'project');
-          var all = [cIssue, cDate, cHours, cAct, cCmt, cUser, cProj];
-          if (all.every(function (x) { return !x || C.isBlank(x.v); })) continue;
+          var cells = {};
+          Object.keys(cols).forEach(function (f) { cells[f] = get(rr, f); });
+          var hasData = Object.keys(cells).some(function (f) { return cells[f] && !C.isBlank(cells[f].v); });
+          if (!hasData) continue;
 
+          var cH = cells.hours;
           var hoursVal = NaN;
-          if (cHours && !C.isBlank(cHours.v)) {
-            var isTime = cHours.t === 'n' && !!cHours.z && XLSX.SSF.is_date(cHours.z);
-            hoursVal = C.parseHours(cHours.v, isTime);
+          if (cH && !C.isBlank(cH.v)) {
+            var isTime = cH.t === 'n' && !!cH.z && XLSX.SSF.is_date(cH.z);
+            hoursVal = C.parseHours(cH.v, isTime);
           }
+          var cD = cells.date;
+          var cE = cells.endDate;
+          var cCm = cells.comment;
           rows.push({
             rowNum: rr + 1,
-            issueRaw: cIssue ? cellText(cIssue) : '',
-            issueId: cIssue ? C.parseIssueId(cIssue.v) : null,
-            dateRaw: cellText(cDate),
-            date: cDate && !C.isBlank(cDate.v) ? C.parseDate(cDate.v, date1904) : null,
-            hoursRaw: cellText(cHours),
+            issueRaw: cellText(cells.issue),
+            issueId: cells.issue ? C.parseIssueId(cells.issue.v) : null,
+            dateRaw: cellText(cD),
+            date: cD && !C.isBlank(cD.v) ? C.parseDate(cD.v, date1904) : null,
+            endRaw: cellText(cE),
+            endParsed: cE && !C.isBlank(cE.v) ? C.parseDate(cE.v, date1904) : null,
+            endDate: null,
+            days: 1,
+            hoursRaw: cellText(cH),
             hours: hoursVal,
-            activityText: cellText(cAct),
-            comment: cCmt ? (typeof cCmt.v === 'string' ? cCmt.v.trim() : cellText(cCmt)) : '',
-            userText: cellText(cUser),
-            project: cellText(cProj),
-            activityId: null,
-            activityName: '',
-            userId: null,
-            issue: null,
-            errors: [],
-            warnings: [],
-            dup: false,
-            selected: false,
-            status: 'pending',
-            resultId: null,
-            resultError: ''
+            phaseText: cellText(cells.phase),
+            actText: cellText(cells.activity),
+            comment: cCm ? (typeof cCm.v === 'string' ? cCm.v.trim() : cellText(cCm)) : '',
+            ot: cells.ot ? C.parseFlag(cells.ot.v) : false,
+            xjob: cells.xjob ? C.parseFlag(cells.xjob.v) : false,
+            phaseId: null, phaseName: '',
+            activityId: null, activityName: '',
+            subject: '',
+            errors: [], warnings: [],
+            dup: false, selected: false,
+            status: 'pending', resultId: null, resultError: ''
           });
         }
         if (!rows.length) throw new Error('Không có dòng dữ liệu nào bên dưới dòng tiêu đề.');
@@ -342,86 +440,12 @@
       });
     }
 
-    /* ---------- Step 3: validate ---------- */
-    function lookupIssues(ids) {
-      var map = {};
-      var chunks = [];
-      for (var i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
-      var p = Promise.resolve();
-      chunks.forEach(function (chunk) {
-        p = p.then(function () {
-          return api('GET', '/issues.json?status_id=*&limit=100&issue_id=' + chunk.join(',')).then(function (d) {
-            ((d && d.issues) || []).forEach(function (it) { map[it.id] = it; });
-          }, function (e) { if (e.network) throw e; });
-        });
-      });
-      return p.then(function () {
-        var missing = ids.filter(function (id) { return !map[id]; });
-        var q = Promise.resolve();
-        missing.forEach(function (id) {
-          q = q.then(function () {
-            return api('GET', '/issues/' + id + '.json').then(function (d) {
-              if (d && d.issue) map[id] = d.issue;
-            }, function (e) { if (e.network) throw e; });
-          });
-        });
-        return q;
-      }).then(function () { return map; });
-    }
-
-    function resolveUsers(texts) {
-      var cache = {};
-      var p = Promise.resolve();
-      texts.forEach(function (t) {
-        p = p.then(function () {
-          if (/^\d+$/.test(t)) {
-            cache[t] = { id: parseInt(t, 10) };
-            return;
-          }
-          if (S.user && C.norm(t) === C.norm(S.user.login)) {
-            cache[t] = { id: S.user.id };
-            return;
-          }
-          return api('GET', '/users.json?limit=100&name=' + encodeURIComponent(t)).then(function (d) {
-            var list = (d && d.users) || [];
-            var hit = list.filter(function (u) { return String(u.login).toLowerCase() === t.toLowerCase(); })[0] ||
-              (list.length === 1 ? list[0] : null);
-            cache[t] = hit ? { id: hit.id } : { error: 'Không tìm thấy user "' + t + '"' };
-          }, function (e) {
-            if (e.network) throw e;
-            cache[t] = {
-              error: e.status === 403
-                ? 'Không tra được user "' + t + '" (cần quyền admin). Hãy ghi User ID dạng số.'
-                : 'Lỗi tra user "' + t + '": ' + e.message
-            };
-          });
-        });
-      });
-      return p.then(function () { return cache; });
-    }
-
-    function fetchEntries(userId, from, to) {
-      var all = [];
-      function page(offset) {
-        return api('GET', '/time_entries.json?user_id=' + userId + '&from=' + from + '&to=' + to + '&limit=100&offset=' + offset)
-          .then(function (d) {
-            var list = (d && d.time_entries) || [];
-            all = all.concat(list);
-            var total = (d && d.total_count) || 0;
-            if (list.length && all.length < total && all.length < 5000) return page(all.length);
-            return all;
-          });
-      }
-      return page(0);
-    }
-
+    /* ---------- Validate ---------- */
     function validate() {
-      if (!S.connected || !S.rows.length) {
-        updateUI();
-        return Promise.resolve();
-      }
+      if (!S.rows.length) { updateUI(); return Promise.resolve(); }
       S.validating = true;
       S.notes = [];
+      S.forms = {};
       updateUI();
       renderSummary('Đang kiểm tra dữ liệu với Redmine…');
 
@@ -432,49 +456,57 @@
         r.errors = [];
         r.warnings = [];
         r.dup = false;
-        r.issue = null;
-        r.userId = null;
+        r.endDate = null;
+        r.days = 1;
         if (r.status === 'failed') { r.status = 'pending'; r.resultError = ''; }
 
-        if (!C.isBlank(r.issueRaw) && r.issueId == null) r.errors.push('Issue ID không hợp lệ: "' + r.issueRaw + '"');
-        if (r.issueId == null && C.isBlank(r.issueRaw) && C.isBlank(r.project)) r.errors.push('Thiếu Issue ID');
+        if (r.issueId == null) r.errors.push(C.isBlank(r.issueRaw) ? 'Thiếu Issue ID' : 'Issue ID không hợp lệ: "' + r.issueRaw + '"');
         if (!r.date) r.errors.push(C.isBlank(r.dateRaw) ? 'Thiếu ngày' : 'Ngày không hợp lệ: "' + r.dateRaw + '"');
-        else if (r.date > today) r.warnings.push('Ngày ở tương lai');
+        if (!C.isBlank(r.endRaw)) {
+          if (!r.endParsed) r.errors.push('"Đến ngày" không hợp lệ: "' + r.endRaw + '"');
+          else if (r.date && r.endParsed < r.date) r.errors.push('"Đến ngày" nhỏ hơn "Ngày"');
+          else if (r.date && r.endParsed > r.date) {
+            r.endDate = r.endParsed;
+            r.days = Math.round((Date.parse(r.endDate) - Date.parse(r.date)) / 86400000) + 1;
+          }
+        }
+        if (r.date && (r.endDate || r.date) > today) r.warnings.push('Có ngày ở tương lai');
         if (isNaN(r.hours)) r.errors.push(C.isBlank(r.hoursRaw) ? 'Thiếu số giờ' : 'Số giờ không hợp lệ: "' + r.hoursRaw + '"');
         else if (r.hours <= 0) r.errors.push('Số giờ phải lớn hơn 0');
         else if (r.hours > 24) r.errors.push('Số giờ lớn hơn 24');
-
-        var act = C.matchActivity(r.activityText, S.activities);
-        if (act) {
-          r.activityId = act.id;
-          r.activityName = act.name;
-        } else {
-          r.activityId = null;
-          r.activityName = '';
-          r.errors.push(C.isBlank(r.activityText)
-            ? 'Thiếu Hoạt động (Redmine không có hoạt động mặc định)'
-            : 'Không có Hoạt động "' + r.activityText + '" trên Redmine');
-        }
+        if (C.isBlank(r.comment)) r.errors.push('Thiếu Mô tả');
+        if (C.isBlank(r.phaseText)) r.errors.push('Thiếu Phase');
+        if (C.isBlank(r.actText)) r.errors.push('Thiếu Type of work');
       });
 
       var issueIds = unique(rows.filter(function (r) { return r.issueId != null; }).map(function (r) { return r.issueId; }));
-      var userTexts = unique(rows.filter(function (r) { return !C.isBlank(r.userText); }).map(function (r) { return r.userText.trim(); }));
+      var fatal = null;
 
-      return lookupIssues(issueIds).then(function (map) {
+      return seq(issueIds, function (id) {
+        if (fatal) return null;
+        renderSummary('Đang đọc form Log Work của issue #' + id + '…');
+        return loadForm(id).then(function (f) { if (f.fatal) fatal = f.error; });
+      }).then(function () {
+        if (fatal) throw new Error(fatal);
         rows.forEach(function (r) {
+          r.phaseId = null; r.phaseName = '';
+          r.activityId = null; r.activityName = '';
+          r.subject = '';
           if (r.issueId == null) return;
-          var it = map[r.issueId];
-          if (it) r.issue = { subject: it.subject, project: it.project ? it.project.name : '' };
-          else r.errors.push('Không tìm thấy issue #' + r.issueId + ' (hoặc bạn không có quyền xem)');
-        });
-        return resolveUsers(userTexts);
-      }).then(function (users) {
-        rows.forEach(function (r) {
-          if (C.isBlank(r.userText)) return;
-          var u = users[r.userText.trim()];
-          if (!u) return;
-          if (u.error) r.errors.push(u.error);
-          else if (!S.user || u.id !== S.user.id) r.userId = u.id;
+          var f = S.forms[r.issueId];
+          if (!f) return;
+          if (f.error) { r.errors.push(f.error); return; }
+          r.subject = f.subject;
+          if (!C.isBlank(r.phaseText)) {
+            var p = C.matchOption(r.phaseText, f.phases);
+            if (p) { r.phaseId = p.id; r.phaseName = p.name; }
+            else r.errors.push('Issue #' + r.issueId + ' không có Phase "' + r.phaseText + '". Phase hợp lệ: ' + f.phases.map(function (o) { return o.name; }).join(', '));
+          }
+          if (!C.isBlank(r.actText)) {
+            var a = C.matchOption(r.actText, f.activities);
+            if (a) { r.activityId = a.id; r.activityName = a.name; }
+            else r.errors.push('Issue #' + r.issueId + ' không có Type of work "' + r.actText + '". Hợp lệ: ' + f.activities.map(function (o) { return o.name; }).join(', '));
+          }
         });
         return checkDuplicates(rows);
       }).then(function () {
@@ -493,67 +525,56 @@
 
     function checkDuplicates(rows) {
       var ok = rows.filter(function (r) { return !r.errors.length; });
-      // duplicates inside the file
+      var keyOf = function (r) { return C.dupKey(r.issueId, r.date + (r.endDate ? '~' + r.endDate : ''), r.hours, r.comment); };
       var counts = {};
-      ok.forEach(function (r) {
-        var k = (r.userId || 'me') + '#' + C.dupKey(r.issueId, r.date, r.hours, r.comment);
-        counts[k] = (counts[k] || 0) + 1;
-      });
-      ok.forEach(function (r) {
-        var k = (r.userId || 'me') + '#' + C.dupKey(r.issueId, r.date, r.hours, r.comment);
-        if (counts[k] > 1) r.warnings.push('Trùng với dòng khác trong file');
-      });
+      ok.forEach(function (r) { counts[keyOf(r)] = (counts[keyOf(r)] || 0) + 1; });
+      ok.forEach(function (r) { if (counts[keyOf(r)] > 1) r.warnings.push('Trùng với dòng khác trong file'); });
 
-      // group by user, then compare with entries already on Redmine
-      var groups = {};
-      ok.forEach(function (r) {
-        var uid = r.userId || (S.user && S.user.id);
-        if (!uid) return;
-        (groups[uid] = groups[uid] || []).push(r);
-      });
-      var p = Promise.resolve();
-      Object.keys(groups).forEach(function (uid) {
-        p = p.then(function () {
-          var g = groups[uid];
-          var dates = g.map(function (r) { return r.date; }).sort();
-          return fetchEntries(uid, dates[0], dates[dates.length - 1]).then(function (entries) {
-            var existing = {};
-            var dayTotal = {};
-            entries.forEach(function (e) {
-              existing[C.dupKey(e.issue && e.issue.id, e.spent_on, e.hours, e.comments)] = true;
-              dayTotal[e.spent_on] = (dayTotal[e.spent_on] || 0) + Number(e.hours || 0);
-            });
-            g.forEach(function (r) {
-              if (existing[C.dupKey(r.issueId, r.date, r.hours, r.comment)]) {
-                r.dup = true;
-                r.warnings.push('Đã có trên Redmine');
-              }
-            });
-            var newTotal = {};
-            g.forEach(function (r) {
-              if (!r.dup) newTotal[r.date] = (newTotal[r.date] || 0) + r.hours;
-            });
-            g.forEach(function (r) {
-              var total = C.round2((dayTotal[r.date] || 0) + (newTotal[r.date] || 0));
-              if (!r.dup && total > MAX_DAY_HOURS) {
-                r.warnings.push('Tổng ngày ' + C.fmtDMY(r.date) + ' sẽ là ' + total + 'h (đã có ' + C.round2(dayTotal[r.date] || 0) + 'h)');
-              }
-            });
-          }, function (e) {
-            if (e.network) throw e;
-            S.notes.push({ type: 'warn', text: 'Không kiểm tra được dòng trùng cho user #' + uid + ': ' + e.message });
-          });
+      if (!S.user || !ok.length) return Promise.resolve();
+      var from = ok.map(function (r) { return r.date; }).sort()[0];
+      var to = ok.map(function (r) { return r.endDate || r.date; }).sort().pop();
+      return fetchEntries(S.user.id, from, to).then(function (entries) {
+        var existing = {};
+        var dayTotal = {};
+        entries.forEach(function (e) {
+          existing[C.dupKey(e.issue && e.issue.id, e.spent_on, e.hours, e.comments)] = true;
+          dayTotal[e.spent_on] = (dayTotal[e.spent_on] || 0) + Number(e.hours || 0);
         });
+        ok.forEach(function (r) {
+          if (!r.endDate && existing[C.dupKey(r.issueId, r.date, r.hours, r.comment)]) {
+            r.dup = true;
+            r.warnings.push('Đã có trên Redmine');
+          }
+        });
+        var newTotal = {};
+        ok.forEach(function (r) {
+          if (r.dup) return;
+          for (var i = 0; i < r.days; i++) {
+            var d = addDays(r.date, i);
+            newTotal[d] = (newTotal[d] || 0) + r.hours;
+          }
+        });
+        ok.forEach(function (r) {
+          if (r.dup) return;
+          for (var i = 0; i < r.days; i++) {
+            var d = addDays(r.date, i);
+            var total = C.round2((dayTotal[d] || 0) + (newTotal[d] || 0));
+            if (total > MAX_DAY_HOURS) {
+              r.warnings.push('Tổng ngày ' + C.fmtDMY(d) + ' sẽ là ' + total + 'h (đã có ' + C.round2(dayTotal[d] || 0) + 'h)');
+              break;
+            }
+          }
+        });
+      }, function (e) {
+        S.notes.push({ type: 'warn', text: 'Không kiểm tra được worklog trùng: ' + e.message });
       });
-      return p;
     }
 
-    /* ---------- Step 3: import ---------- */
+    /* ---------- Import ---------- */
     function runImport() {
       var todo = S.rows.filter(function (r) { return r.selected && !r.errors.length && r.status !== 'done'; });
       if (!todo.length) return;
-      var msg = 'Import ' + todo.length + ' dòng (tổng ' + sumHours(todo) + 'h) lên Redmine?';
-      if (!window.confirm(msg)) return;
+      if (!window.confirm('Log work ' + todo.length + ' dòng (tổng ' + sumHours(todo) + 'h) lên Redmine?')) return;
 
       S.running = true;
       S.stop = false;
@@ -563,50 +584,36 @@
       el.progressWrap.hidden = false;
       el.bar.style.width = '0%';
 
-      var p = Promise.resolve();
-      todo.forEach(function (r) {
-        p = p.then(function () {
-          if (S.stop) return;
-          r.status = 'running';
+      seq(todo, function (r) {
+        if (S.stop) return null;
+        r.status = 'running';
+        renderRow(r);
+        return postWorklog(r).then(function (res) {
+          r.status = 'done';
+          r.selected = false;
+          r.resultId = res.id;
+        }, function (e) {
+          r.status = 'failed';
+          r.resultError = e.message;
+          if (e.fatal) {
+            S.stop = true;
+            S.notes.push({ type: 'err', text: e.message + '. Đã dừng import.' });
+          }
+        }).then(function () {
+          done++;
+          el.bar.style.width = Math.round(done * 100 / todo.length) + '%';
           renderRow(r);
-          var te = {
-            spent_on: r.date,
-            hours: r.hours,
-            activity_id: r.activityId,
-            comments: r.comment || ''
-          };
-          if (r.issueId != null) te.issue_id = r.issueId;
-          else te.project_id = r.project;
-          if (r.userId) te.user_id = r.userId;
-          return api('POST', '/time_entries.json', { time_entry: te }).then(function (d) {
-            r.status = 'done';
-            r.selected = false;
-            r.resultId = d && d.time_entry ? d.time_entry.id : null;
-          }, function (e) {
-            r.status = 'failed';
-            r.resultError = e.message;
-            if (e.network) {
-              S.stop = true;
-              S.notes.push({ type: 'err', text: 'Mất kết nối tới Redmine, đã dừng import.' });
-            }
-          }).then(function () {
-            done++;
-            el.bar.style.width = Math.round(done * 100 / todo.length) + '%';
-            renderRow(r);
-            renderSummary();
-          });
+          renderSummary();
         });
-      });
-      p.then(function () {
+      }).then(function () {
         S.running = false;
         var ok = todo.filter(function (r) { return r.status === 'done'; }).length;
         var fail = todo.filter(function (r) { return r.status === 'failed'; }).length;
         S.notes.push({
           type: fail ? 'warn' : 'ok',
-          text: 'Hoàn tất: ' + ok + ' dòng thành công' + (fail ? ', ' + fail + ' dòng lỗi' : '') +
-            (S.stop && done < todo.length ? ', ' + (todo.length - done) + ' dòng chưa chạy (đã dừng)' : '') + '.'
+          text: 'Hoàn tất: ' + ok + ' dòng thành công' + (fail ? ', ' + fail + ' dòng lỗi (sửa file rồi chọn lại file, hoặc bấm Import để thử lại)' : '') +
+            (done < todo.length ? ', ' + (todo.length - done) + ' dòng chưa chạy' : '') + '.'
         });
-        todo.forEach(function (r) { if (r.status === 'running') r.status = 'pending'; });
         renderTable();
         renderSummary();
         updateUI();
@@ -616,7 +623,7 @@
     /* ---------- Export ---------- */
     function exportResult() {
       var XLSX = window.XLSX;
-      var aoa = [['Dòng Excel', 'Issue ID', 'Tên issue', 'Ngày', 'Số giờ', 'Hoạt động', 'Ghi chú', 'User', 'Dự án', 'Kết quả', 'Time entry ID', 'Lỗi / Cảnh báo']];
+      var aoa = [['Dòng Excel', 'Issue ID', 'Tên issue', 'Ngày', 'Đến ngày', 'Số giờ', 'Phase', 'Type of work', 'Mô tả', 'OT', 'X-Jobs', 'Kết quả', 'Worklog ID', 'Lỗi / Cảnh báo']];
       S.rows.forEach(function (r) {
         var result = r.status === 'done' ? 'Thành công'
           : r.status === 'failed' ? 'Lỗi'
@@ -627,69 +634,25 @@
         aoa.push([
           r.rowNum,
           r.issueId != null ? r.issueId : r.issueRaw,
-          r.issue ? r.issue.subject : '',
+          r.subject,
           r.date ? C.fmtDMY(r.date) : r.dateRaw,
+          r.endDate ? C.fmtDMY(r.endDate) : r.endRaw,
           isNaN(r.hours) ? r.hoursRaw : r.hours,
-          r.activityName || r.activityText,
+          r.phaseName || r.phaseText,
+          r.activityName || r.actText,
           r.comment,
-          r.userText,
-          r.project,
+          r.ot ? 'x' : '',
+          r.xjob ? 'x' : '',
           result,
           r.resultId || '',
           notes
         ]);
       });
       var ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws['!cols'] = [{ wch: 8 }, { wch: 9 }, { wch: 36 }, { wch: 11 }, { wch: 7 }, { wch: 14 }, { wch: 40 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 50 }];
+      ws['!cols'] = [{ wch: 8 }, { wch: 9 }, { wch: 30 }, { wch: 11 }, { wch: 11 }, { wch: 7 }, { wch: 15 }, { wch: 12 }, { wch: 40 }, { wch: 4 }, { wch: 6 }, { wch: 14 }, { wch: 11 }, { wch: 50 }];
       var wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, 'Ket qua');
-      var base = (S.fileName || 'worklog').replace(/\.[^.]+$/, '');
-      XLSX.writeFile(wb, base + '_ket-qua.xlsx');
-    }
-
-    function downloadTemplate() {
-      var XLSX = window.XLSX;
-      if (!XLSX) return;
-      var acts = S.activities.filter(function (a) { return a.active !== false; });
-      var a1 = acts[0] ? acts[0].name : 'Development';
-      var a2 = acts[1] ? acts[1].name : a1;
-      var d = C.fmtDMY(todayYMD());
-      var data = [
-        ['Issue ID', 'Ngày', 'Số giờ', 'Hoạt động', 'Ghi chú', 'User', 'Dự án'],
-        [1234, d, 4, a1, 'Phân tích yêu cầu chức năng A', '', ''],
-        [1235, d, 3.5, a2, 'Họp với khách hàng', '', '']
-      ];
-      var ws = XLSX.utils.aoa_to_sheet(data);
-      ws['!cols'] = [{ wch: 10 }, { wch: 12 }, { wch: 8 }, { wch: 18 }, { wch: 45 }, { wch: 14 }, { wch: 14 }];
-
-      var guide = [
-        ['HƯỚNG DẪN NHẬP WORKLOG'],
-        [''],
-        ['Cột', 'Bắt buộc', 'Cách nhập'],
-        ['Issue ID', 'Có', 'Số issue trên Redmine: 1234, #1234 hoặc dán link .../issues/1234'],
-        ['Ngày', 'Có', 'dd/mm/yyyy (ví dụ 30/11/2026) hoặc ô kiểu Date của Excel'],
-        ['Số giờ', 'Có', '4 | 1,5 | 1.5 | 1:30 | 1h30 | 90p'],
-        ['Hoạt động', 'Không', 'Tên hoạt động trên Redmine (xem sheet Activities). Bỏ trống = hoạt động mặc định'],
-        ['Ghi chú', 'Không', 'Nội dung công việc'],
-        ['User', 'Không', 'Bỏ trống = log cho chính bạn. Log thay người khác: ghi User ID (số) hoặc login, cần quyền "Log time for other users"'],
-        ['Dự án', 'Không', 'Chỉ dùng khi log time không gắn issue: ghi identifier của dự án'],
-        [''],
-        ['Ghi chú', '', 'Web đọc sheet tên "Worklogs" (nếu có), nếu không thì đọc sheet đầu tiên. Dòng tiêu đề có thể nằm trong 10 dòng đầu.']
-      ];
-      var wsGuide = XLSX.utils.aoa_to_sheet(guide);
-      wsGuide['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 100 }];
-
-      var wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Worklogs');
-      XLSX.utils.book_append_sheet(wb, wsGuide, 'Huong dan');
-      if (acts.length) {
-        var wsAct = XLSX.utils.aoa_to_sheet([['ID', 'Hoạt động', 'Mặc định']].concat(acts.map(function (a) {
-          return [a.id, a.name, a.is_default ? 'x' : ''];
-        })));
-        wsAct['!cols'] = [{ wch: 6 }, { wch: 30 }, { wch: 10 }];
-        XLSX.utils.book_append_sheet(wb, wsAct, 'Activities');
-      }
-      XLSX.writeFile(wb, 'mau-import-worklog.xlsx');
+      XLSX.writeFile(wb, (S.fileName || 'worklog').replace(/\.[^.]+$/, '') + '_ket-qua.xlsx');
     }
 
     /* ---------- Rendering ---------- */
@@ -698,7 +661,7 @@
         : r.status === 'failed' || r.errors.length ? 'swi-row-err'
         : r.warnings.length ? 'swi-row-warn' : '';
       var st;
-      if (r.status === 'done') st = '<div class="swi-tag swi-ok">✓ Đã import' + (r.resultId ? ' (#' + esc(r.resultId) + ')' : '') + '</div>';
+      if (r.status === 'done') st = '<div class="swi-tag swi-ok">✓ Đã log' + (r.resultId ? ' (#' + esc(r.resultId) + ')' : '') + '</div>';
       else if (r.status === 'running') st = '<div class="swi-tag swi-run">Đang gửi…</div>';
       else if (r.status === 'failed') st = '<div class="swi-tag swi-err">✗ ' + esc(r.resultError) + '</div>';
       else if (r.errors.length) st = r.errors.map(function (e) { return '<div class="swi-tag swi-err">✗ ' + esc(e) + '</div>'; }).join('');
@@ -706,26 +669,25 @@
       if (r.status !== 'done' && r.status !== 'running') {
         st += r.warnings.map(function (w) { return '<div class="swi-tag swi-warn">⚠ ' + esc(w) + '</div>'; }).join('');
       }
-
-      var issue;
-      if (r.issueId != null) {
-        issue = '<a href="' + esc(S.baseUrl + '/issues/' + r.issueId) + '" target="_blank" rel="noopener">#' + r.issueId + '</a>' +
-          (r.issue ? '<div class="swi-sub">' + esc(r.issue.subject) + '</div>' : '');
-      } else if (!C.isBlank(r.project)) {
-        issue = '<span class="swi-sub">Dự án: ' + esc(r.project) + '</span>';
-      } else {
-        issue = '<span class="swi-bad">' + esc(r.issueRaw) + '</span>';
-      }
+      var issue = r.issueId != null
+        ? '<a href="' + esc(S.baseUrl + '/issues/' + r.issueId) + '" target="_blank" rel="noopener">#' + r.issueId + '</a>' +
+          (r.subject ? '<div class="swi-sub">' + esc(r.subject) + '</div>' : '')
+        : '<span class="swi-bad">' + esc(r.issueRaw) + '</span>';
+      var date = r.date ? C.fmtDMY(r.date) : '<span class="swi-bad">' + esc(r.dateRaw) + '</span>';
+      if (r.endDate) date += '<div class="swi-sub">→ ' + C.fmtDMY(r.endDate) + ' (' + r.days + ' ngày)</div>';
+      else if (!C.isBlank(r.endRaw) && !r.endParsed) date += '<div class="swi-bad">→ ' + esc(r.endRaw) + '</div>';
+      var flags = [r.ot ? 'OT' : '', r.xjob ? 'XJ' : ''].filter(Boolean).join(', ');
       var disabled = r.errors.length || r.status === 'done' || S.running || S.validating;
       return '<tr class="' + cls + '" data-i="' + i + '">' +
         '<td><input type="checkbox" data-sel="' + i + '"' + (r.selected ? ' checked' : '') + (disabled ? ' disabled' : '') + '></td>' +
         '<td>' + r.rowNum + '</td>' +
         '<td>' + issue + '</td>' +
-        '<td class="swi-nowrap">' + (r.date ? C.fmtDMY(r.date) : '<span class="swi-bad">' + esc(r.dateRaw) + '</span>') + '</td>' +
+        '<td class="swi-nowrap">' + date + '</td>' +
         '<td>' + (isNaN(r.hours) ? '<span class="swi-bad">' + esc(r.hoursRaw) + '</span>' : r.hours) + '</td>' +
-        '<td>' + esc(r.activityName || r.activityText) + '</td>' +
+        '<td>' + esc(r.phaseName || r.phaseText) + '</td>' +
+        '<td>' + esc(r.activityName || r.actText) + '</td>' +
         '<td class="swi-comment">' + esc(r.comment) + '</td>' +
-        '<td>' + (C.isBlank(r.userText) ? '<span class="swi-sub">(bạn)</span>' : esc(r.userText)) + '</td>' +
+        '<td>' + flags + '</td>' +
         '<td>' + st + '</td>' +
         '</tr>';
     }
@@ -753,9 +715,10 @@
         return;
       }
       var rows = S.rows;
-      var err = rows.filter(function (r) { return r.status !== 'done' && r.errors.length; });
-      var warn = rows.filter(function (r) { return r.status !== 'done' && !r.errors.length && r.warnings.length; });
-      var dup = rows.filter(function (r) { return r.status !== 'done' && r.dup; });
+      var pending = rows.filter(function (r) { return r.status !== 'done'; });
+      var err = pending.filter(function (r) { return r.errors.length; });
+      var warn = pending.filter(function (r) { return !r.errors.length && r.warnings.length; });
+      var dup = pending.filter(function (r) { return r.dup; });
       var done = rows.filter(function (r) { return r.status === 'done'; });
       var failed = rows.filter(function (r) { return r.status === 'failed'; });
       var sel = rows.filter(function (r) { return r.selected; });
@@ -764,8 +727,8 @@
         '<span class="swi-c-err">✗ Lỗi: <b>' + err.length + '</b></span>' +
         '<span class="swi-c-warn">⚠ Cảnh báo: <b>' + warn.length + '</b></span>' +
         (dup.length ? '<span>Trùng Redmine: <b>' + dup.length + '</b></span>' : '') +
-        '<span class="swi-c-ok">✓ Đã import: <b>' + done.length + '</b></span>' +
-        (failed.length ? '<span class="swi-c-err">Import lỗi: <b>' + failed.length + '</b></span>' : '') +
+        '<span class="swi-c-ok">✓ Đã log: <b>' + done.length + '</b></span>' +
+        (failed.length ? '<span class="swi-c-err">Log lỗi: <b>' + failed.length + '</b></span>' : '') +
         '<span>Đang chọn: <b>' + sel.length + '</b> dòng / <b>' + sumHours(sel) + 'h</b></span>' +
         '</div>';
       html += S.notes.map(function (n) { return '<div class="swi-msg swi-' + n.type + '">' + esc(n.text) + '</div>'; }).join('');
@@ -773,16 +736,14 @@
     }
 
     function updateUI() {
-      el.step2.classList.toggle('swi-disabled', !S.connected);
-      el.file.disabled = !S.connected || S.running;
-      if (!S.connected && !el.fileMsg.textContent) setMsg(el.fileMsg, '', 'Hãy kết nối Redmine trước khi chọn file.');
-      if (S.connected && /kết nối Redmine trước/.test(el.fileMsg.textContent)) setMsg(el.fileMsg, '', '');
+      el.step2.classList.toggle('swi-disabled', !loggedIn);
+      el.file.disabled = !loggedIn || S.running;
       el.step3.hidden = !S.rows.length;
       var anySel = S.rows.some(function (r) { return r.selected; });
-      root.querySelector('[data-act="import"]').disabled = S.running || S.validating || !S.connected || !anySel;
+      root.querySelector('[data-act="import"]').disabled = S.running || S.validating || !anySel;
       root.querySelector('[data-act="stop"]').hidden = !S.running;
+      root.querySelector('[data-act="revalidate"]').disabled = S.running || S.validating;
       root.querySelector('[data-act="export"]').disabled = S.running || !S.rows.length;
-      root.querySelector('[data-act="connect"]').disabled = S.running;
       el.skipDup.disabled = S.running || S.validating;
       syncSelAll();
     }
@@ -792,12 +753,11 @@
       var btn = ev.target.closest('[data-act]');
       if (!btn || !root.contains(btn) || btn.disabled) return;
       var act = btn.getAttribute('data-act');
-      if (act === 'connect') connect();
-      else if (act === 'fetchkey') fetchKey();
-      else if (act === 'togglekey') el.key.type = el.key.type === 'password' ? 'text' : 'password';
-      else if (act === 'template') downloadTemplate();
+      if (act === 'usekey') useKey(el.key.value);
+      else if (act === 'template') downloadTemplate(S.lastForm && S.lastForm.phases, S.lastForm && S.lastForm.activities);
       else if (act === 'import') runImport();
       else if (act === 'stop') { S.stop = true; btn.disabled = true; }
+      else if (act === 'revalidate') validate();
       else if (act === 'export') exportResult();
       else if (act === 'close' && opts.onClose) opts.onClose();
     });
@@ -807,37 +767,29 @@
       if (t === el.file) {
         loadFile(t.files && t.files[0]);
         t.value = '';
-      } else if (t === el.remember) {
-        if (!t.checked) store.set('swi.key', null);
       } else if (t === el.skipDup) {
         S.rows.forEach(function (r) {
           if (r.dup && r.status !== 'done' && !r.errors.length) r.selected = !t.checked;
         });
-        renderTable();
-        renderSummary();
-        updateUI();
+        renderTable(); renderSummary(); updateUI();
       } else if (t === el.selAll) {
         S.rows.forEach(function (r) {
           if (!r.errors.length && r.status !== 'done') r.selected = t.checked;
         });
-        renderTable();
-        renderSummary();
-        updateUI();
+        renderTable(); renderSummary(); updateUI();
       } else if (t.hasAttribute('data-sel')) {
         var r = S.rows[+t.getAttribute('data-sel')];
         if (r) r.selected = t.checked;
-        renderSummary();
-        updateUI();
+        renderSummary(); updateUI();
       }
     });
 
-    el.key.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') connect(); });
-    el.url.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') connect(); });
+    el.key.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') useKey(el.key.value); });
 
     ['dragenter', 'dragover'].forEach(function (type) {
       el.drop.addEventListener(type, function (ev) {
         ev.preventDefault();
-        if (S.connected) el.drop.classList.add('swi-over');
+        if (loggedIn) el.drop.classList.add('swi-over');
       });
     });
     ['dragleave', 'drop'].forEach(function (type) {
@@ -847,19 +799,14 @@
       });
     });
     el.drop.addEventListener('drop', function (ev) {
-      if (!S.connected) return;
-      var f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-      loadFile(f);
+      if (!loggedIn) return;
+      loadFile(ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0]);
     });
 
+    showAccount();
     updateUI();
-    if (S.mode === 'inject') {
-      if (el.key.value) connect();
-      else fetchKey();
-    }
-
-    return { connect: connect };
+    if (loggedIn) autoKey();
   }
 
-  window.SWIApp = { mount: mount };
+  window.SWIApp = { mount: mount, downloadTemplate: downloadTemplate };
 })();

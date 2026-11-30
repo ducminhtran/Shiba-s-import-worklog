@@ -8,47 +8,43 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body class="swi-page">
-  <div class="swi-container">
+  <div class="swi-container swi-root">
     <header class="swi-hero">
       <h1>🐕 Shiba Import Worklog</h1>
-      <p>Import worklog (log time) từ file Excel lên Redmine: kiểm tra trước, import hàng loạt, xuất file kết quả.</p>
+      <p>Log work hàng loạt từ file Excel lên Redmine FIS: kiểm tra trước, import, rồi xuất file kết quả.</p>
     </header>
 
     <section class="swi-card">
-      <h2>Chọn cách dùng</h2>
-      <div class="swi-grid2">
-        <div>
-          <h3>Cách A: Bookmarklet (khuyên dùng)</h3>
-          <p>Công cụ chạy ngay trên trang Redmine nên không cần admin bật CORS. Bạn chỉ cần cài một lần:</p>
-          <ol>
-            <li>Bật thanh Bookmark của trình duyệt (Ctrl+Shift+B).</li>
-            <li>Kéo nút này lên thanh Bookmark: <a id="swi-bm" class="swi-bm" href="#" onclick="alert('Hãy KÉO nút này lên thanh Bookmark, đừng bấm.'); return false;">🐕 Import Worklog</a></li>
-            <li>Mở Redmine, đăng nhập, rồi bấm bookmark vừa tạo.</li>
-          </ol>
-          <details>
-            <summary>Không kéo được? Tạo bookmark thủ công</summary>
-            <p>Tạo bookmark mới, đặt tên tùy ý, rồi dán đoạn sau vào ô URL:</p>
-            <textarea id="swi-bmcode" class="swi-codebox" readonly></textarea>
-          </details>
-        </div>
-        <div>
-          <h3>Cách B: Dùng trực tiếp trên trang này</h3>
-          <p>Cách này chỉ chạy khi cả hai điều kiện sau đều đúng:</p>
-          <ul>
-            <li>Redmine dùng <b>https</b>.</li>
-            <li>Admin Redmine đã bật CORS cho địa chỉ <code id="swi-origin"></code>.</li>
-          </ul>
-          <p>Nhập địa chỉ Redmine và API key bên dưới, rồi bấm <b>Kết nối</b> để thử. Nếu báo lỗi kết nối, hãy dùng cách A.</p>
-          <p><b>Lưu ý:</b> Redmine FIS (<code>redmine.fis.com.vn</code>) hiện chưa bật CORS (kiểm tra ngày 30/11/2026), nên hãy dùng <b>cách A</b>.</p>
-        </div>
-      </div>
+      <h2>1. Cài bookmark (làm một lần)</h2>
+      <ol>
+        <li>Bật thanh Bookmark của trình duyệt (Ctrl+Shift+B).</li>
+        <li>Kéo nút này lên thanh Bookmark: <a id="swi-bm" class="swi-bm" href="#" onclick="alert('Hãy KÉO nút này lên thanh Bookmark, đừng bấm.'); return false;">🐕 Import Worklog</a></li>
+      </ol>
+      <details>
+        <summary>Không kéo được? Tạo bookmark thủ công</summary>
+        <p>Tạo bookmark mới, đặt tên tùy ý, rồi dán đoạn sau vào ô URL:</p>
+        <textarea id="swi-bmcode" class="swi-codebox" readonly></textarea>
+      </details>
     </section>
 
-    <div id="swi-app"></div>
+    <section class="swi-card">
+      <h2>2. Chuẩn bị file Excel</h2>
+      <p>Tải file mẫu và điền worklog. Các cột Phase, Type of work và Mô tả là bắt buộc. Muốn log theo khoảng ngày thì điền thêm cột "Đến ngày".</p>
+      <div class="swi-actions"><button type="button" class="swi-btn" id="swi-template">⬇ Tải file mẫu</button></div>
+    </section>
+
+    <section class="swi-card">
+      <h2>3. Import</h2>
+      <ol>
+        <li>Mở <a href="https://redmine.fis.com.vn/" target="_blank" rel="noopener">Redmine</a> và đăng nhập.</li>
+        <li>Bấm bookmark <b>🐕 Import Worklog</b>. Giao diện import sẽ hiện ngay trên trang Redmine.</li>
+        <li>Chọn file Excel, xem kết quả kiểm tra, rồi bấm <b>Import lên Redmine</b>.</li>
+      </ol>
+    </section>
 
     <p class="swi-footer">
-      Dữ liệu đi thẳng từ trình duyệt của bạn tới Redmine, không qua máy chủ nào khác.
-      API key chỉ được lưu trên trình duyệt khi bạn chọn "Ghi nhớ".
+      Công cụ chạy trong trình duyệt của bạn, trên chính trang Redmine, và dùng phiên đăng nhập hiện tại.
+      Dữ liệu không đi qua máy chủ nào khác.
     </p>
   </div>
 
@@ -60,11 +56,11 @@
       var base = location.href.replace(/[?#].*$/, '').replace(/[^\/]*$/, '');
       var code = "javascript:(function(){var s=document.createElement('script');s.src='" + base +
         "js/inject.js?t='+Date.now();document.body.appendChild(s);})();";
-      var bm = document.getElementById('swi-bm');
-      bm.setAttribute('href', code);
+      document.getElementById('swi-bm').setAttribute('href', code);
       document.getElementById('swi-bmcode').value = code;
-      document.getElementById('swi-origin').textContent = location.origin;
-      window.SWIApp.mount(document.getElementById('swi-app'), { mode: 'direct' });
+      document.getElementById('swi-template').addEventListener('click', function () {
+        window.SWIApp.downloadTemplate();
+      });
     })();
   </script>
 </body>

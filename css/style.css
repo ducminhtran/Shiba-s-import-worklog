@@ -70,6 +70,8 @@ body.swi-page {
 }
 .swi-root input[readonly] { background: #f2efea; }
 .swi-inline { display: flex; gap: 6px; }
+.swi-details { margin-top: 10px; font-size: 13px; }
+.swi-details summary { cursor: pointer; color: var(--swi-muted); margin-bottom: 6px; }
 .swi-inline input { flex: 1; min-width: 0; }
 .swi-root .swi-check { display: flex; flex-direction: row; align-items: center; gap: 6px; font-weight: 400; margin: 8px 0; }
 .swi-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 4px; }
