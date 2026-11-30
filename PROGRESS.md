@@ -37,7 +37,8 @@
 - [x] Người dùng thử v3: tạo issue được, nhưng issue ở trạng thái **Open không nhận worklog**.
 - [x] v3.1: sau khi tạo issue, web đổi Status qua form sửa trên trang `/issues/:id` (`setIssueStatus`, chỉ ghi đè `issue[status_id]`), rồi mới log work. Trạng thái đích nhập trên giao diện, mặc định "In Progress", lưu trong localStorage `swi.newStatus`.
 - [x] v3.2 (người dùng muốn issue mới kết thúc ở **Closed**): đổi trạng thái 2 bước. ① Ngay sau khi tạo: "In Progress" (`swi.newStatus`). ② Khi **mọi** dòng của issue đã log thành công: "Closed" (`swi.finalStatus`). Không đặt Closed ngay từ đầu vì issue Closed có thể không nhận worklog (chưa xác minh).
-- [ ] Người dùng thử v3.1/v3.2. Chưa xác minh tên trạng thái thật của FIS và workflow có bắt điền thêm trường nào khi chuyển trạng thái không.
+- [x] v3.3: workflow FIS phải đi **Completed rồi mới Closed**. Ô ② nhận chuỗi trạng thái cách nhau bởi dấu phẩy, mặc định "Completed, Closed" (key `swi.finalStatuses`). Web chuyển lần lượt; nếu lỗi giữa chừng, lần Import sau tiếp tục từ bước bị lỗi (`g.finalStep`).
+- [ ] Người dùng thử v3.1–v3.3. Chưa xác minh tên trạng thái thật của FIS và workflow có bắt điền thêm trường nào khi chuyển trạng thái không.
 - [ ] Chưa xử lý: issue **có sẵn** đang ở Open (hiện chỉ đổi trạng thái cho issue mới tạo).
 
 ## Việc có thể làm tiếp
