@@ -81,3 +81,4 @@ Bấm **Tải file mẫu** trong web để có file đúng định dạng. File 
 ## Bật GitHub Pages
 
 Vào **Settings → Pages → Build and deployment**, chọn *Deploy from a branch*, branch `main`, thư mục `/ (root)`, rồi bấm **Save**.
+
